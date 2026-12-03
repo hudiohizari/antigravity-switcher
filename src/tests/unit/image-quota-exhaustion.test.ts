@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyImageQuotaMarks,
+  findUnrecognizedImageQuotaError,
   mergeImageQuotaMark,
   parseImageQuotaExhaustion,
 } from "@/modules/cloud-account/utils/image-quota-exhaustion";
@@ -67,6 +68,112 @@ describe("parseImageQuotaExhaustion", () => {
     });
   });
 
+  function flatStep(error: string): string {
+    return JSON.stringify({
+      type: "GENERIC",
+      status: "ERROR",
+      error,
+      created_at: "2026-12-03T07:21:25Z",
+    });
+  }
+  function flatQuotaError(delay: string): string {
+    const message = `You have exhausted your capacity on this model. Your quota will reset after ${delay}.`;
+    return `image generation quota exceeded, try again later: transport error (ResourceExhausted, HTTP 429): ${message}: RESOURCE_EXHAUSTED (code 429): ${message}`;
+  }
+
+  it.each([
+    ["4h34m35s", "2026-12-03T11:56:00Z"],
+    ["45h49m45s", "2026-12-05T05:11:10Z"],
+    ["8m28s", "2026-12-03T07:29:53Z"],
+    ["35s", "2026-12-03T07:22:00Z"],
+  ])("parses Antigravity 2.37's flat 429 (%s)", (delay, resetAt) => {
+    expect(parseImageQuotaExhaustion(flatStep(flatQuotaError(delay)))).toEqual({
+      model: "gemini-3.1-flash-image",
+      resetAtMs: Date.parse(resetAt),
+      occurredAtMs: Date.parse("2026-12-03T07:21:25Z"),
+    });
+  });
+
+  it.each([
+    [
+      "503 capacity errors",
+      "image failed to generate: transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.1-flash-image on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.1-flash-image on the server",
+    ],
+    ["a quoted flat error", `command failed: ${flatQuotaError("4h34m35s")}`],
+    [
+      "short rate-limit throttling",
+      "image failed to generate: transport error (ResourceExhausted, HTTP 429): RATE_LIMIT_EXCEEDED quota",
+    ],
+    [
+      "a quota error naming a chat model",
+      "image failed to generate: HTTP 429 quota exceeded for gemini-3.5-flash",
+    ],
+    [
+      "an empty response",
+      "image failed to generate: no image generated in response",
+    ],
+  ])("ignores %s", (_name, error) => {
+    expect(parseImageQuotaExhaustion(flatStep(error))).toBeNull();
+  });
+
+  const at = Date.parse("2026-12-03T07:21:25Z");
+  const hour = 3_600_000;
+  it.each([
+    ["days", flatQuotaError("1d2h"), 26 * hour],
+    ["fractions", flatQuotaError("1.5s"), 1500],
+    ["milliseconds", flatQuotaError("500ms"), 500],
+    ["no delay at all", flatQuotaError(""), hour],
+    ["an unreadable delay", flatQuotaError("tomorrow"), hour],
+    ["an absurd delay", flatQuotaError("9999h"), 8 * 24 * hour],
+    [
+      "reworded text",
+      "image failed to generate: HTTP 429: quota used up, resets in 2h5m",
+      2 * hour + 300_000,
+    ],
+  ])("still detects a flat 429 with %s", (_name, error, delayMs) => {
+    expect(parseImageQuotaExhaustion(flatStep(error))?.resetAtMs).toBe(
+      at + delayMs,
+    );
+  });
+
+  it("uses the model the flat text names", () => {
+    expect(
+      parseImageQuotaExhaustion(
+        flatStep(
+          "image generation quota exceeded: HTTP 429 for gemini-4-pro-image. Your quota will reset after 1h.",
+        ),
+      )?.model,
+    ).toBe("gemini-4-pro-image");
+  });
+
+  it("falls back to the delay when the structured timestamp is unreadable", () => {
+    const occurred = Date.parse("2026-11-10T23:49:54Z");
+    expect(
+      parseImageQuotaExhaustion(errorStep(googleBody({ reset: "soon" })))
+        ?.resetAtMs,
+    ).toBe(occurred + 17_917_666);
+  });
+
+  it("reads the message when the structured body is truncated", () => {
+    expect(
+      parseImageQuotaExhaustion(errorStep(googleBody().slice(0, 250)))
+        ?.resetAtMs,
+    ).toBe(Date.parse("2026-11-10T23:49:54Z") + 17_917_000);
+  });
+
+  it("flags unreadable quota-like image errors but not known harmless ones", () => {
+    const odd = "image failed to generate: daily limit reached";
+    expect(findUnrecognizedImageQuotaError(flatStep(odd))).toBe(odd);
+    expect(
+      findUnrecognizedImageQuotaError(flatStep(flatQuotaError("1h"))),
+    ).toBeNull();
+    expect(
+      findUnrecognizedImageQuotaError(
+        flatStep("image failed to generate: HTTP 503: No capacity available"),
+      ),
+    ).toBeNull();
+  });
+
   it("ignores agent prose that mentions the error", () => {
     const line = JSON.stringify({
       type: "PLANNER_RESPONSE",
@@ -109,9 +216,6 @@ describe("parseImageQuotaExhaustion", () => {
       parseImageQuotaExhaustion(errorStep(googleBody({ code: 500 }))),
     ).toBeNull();
     expect(parseImageQuotaExhaustion(errorStep("{not json"))).toBeNull();
-    expect(
-      parseImageQuotaExhaustion(errorStep(googleBody({ reset: "soon" }))),
-    ).toBeNull();
     expect(parseImageQuotaExhaustion("not json at all")).toBeNull();
   });
 });
