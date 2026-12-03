@@ -19,6 +19,7 @@ vi.mock(
       getSetting: vi.fn(),
       getActiveAccountIdForTarget: vi.fn(),
       getPreferredAccountIds: vi.fn((): string[] => []),
+      getImageQuotaMarks: vi.fn(() => ({})),
       isUnifiedMode: vi.fn(() => false),
       setUnifiedMode: vi.fn(),
       getOperationalState: vi.fn(),
@@ -1105,6 +1106,120 @@ describe("AutoSwitchService", () => {
       );
       expect(switchCloudAccount).not.toHaveBeenCalled();
       expect(mockNotificationShow).not.toHaveBeenCalled();
+    });
+
+    it("skips a marked account whose cached quota lacks the image model", async () => {
+      const chatOnly: CloudQuotaData = {
+        models: { "gemini-3.5-flash": { percentage: 100, resetTime: "" } },
+      };
+      const { AutoSwitchService, CloudAccountSettingsStore } = await load([
+        createAccount("marked", chatOnly),
+        createAccount("image-fresh", chatAndImage(50, 100)),
+      ]);
+      enableAutoSwitch(CloudAccountSettingsStore);
+      vi.mocked(CloudAccountSettingsStore.getImageQuotaMarks).mockReturnValue({
+        marked: { "gemini-3.1-flash-image": Date.now() + 60_000 },
+        "image-fresh": { "gemini-3.1-flash-image": Date.now() - 1 },
+      });
+      const best = await AutoSwitchService.findBestAccount(
+        "current",
+        undefined,
+        true,
+      );
+      vi.mocked(CloudAccountSettingsStore.getImageQuotaMarks).mockReturnValue(
+        {},
+      );
+      expect(best?.id).toBe("image-fresh");
+    });
+
+    it("treats a failed switch as failed, waits, then tries another account", async () => {
+      vi.useFakeTimers();
+      try {
+        const { switchCloudAccount } =
+          await import("@/modules/cloud-account/ipc/handler");
+        const { AutoSwitchService, CloudAccountSettingsStore } = await load([
+          createAccount("current", chatAndImage(100, 0), { is_active: true }),
+          createAccount("broken", chatAndImage(90, 100)),
+          createAccount("working", chatAndImage(50, 100)),
+        ]);
+        enableAutoSwitch(CloudAccountSettingsStore);
+        vi.mocked(switchCloudAccount).mockResolvedValueOnce({
+          overall: "failed",
+          failedTargets: [{ target: "app", error: "boom" }],
+        } as never);
+
+        const attempt = () =>
+          AutoSwitchService.switchForImageExhaustion("current", "app");
+        await expect(attempt()).rejects.toThrow("boom");
+        expect(mockNotificationShow).not.toHaveBeenCalled();
+        await expect(attempt()).rejects.toThrow("waiting");
+        expect(switchCloudAccount).toHaveBeenCalledTimes(1);
+
+        vi.advanceTimersByTime(15_000);
+        expect(await attempt()).toBe(true);
+        expect(vi.mocked(switchCloudAccount).mock.calls[1][0]).toBe("working");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not make a newly active account wait out the previous one's backoff", async () => {
+      const { switchCloudAccount } =
+        await import("@/modules/cloud-account/ipc/handler");
+      const { AutoSwitchService, CloudAccountSettingsStore } = await load([
+        createAccount("current", chatAndImage(100, 0), { is_active: true }),
+        createAccount("other", chatAndImage(100, 0)),
+        createAccount("broken", chatAndImage(90, 100)),
+        createAccount("working", chatAndImage(50, 100)),
+      ]);
+      enableAutoSwitch(CloudAccountSettingsStore);
+      vi.mocked(switchCloudAccount).mockRejectedValueOnce(new Error("boom"));
+      await expect(
+        AutoSwitchService.switchForImageExhaustion("current", "app"),
+      ).rejects.toThrow("boom");
+
+      vi.mocked(
+        CloudAccountSettingsStore.getActiveAccountIdForTarget,
+      ).mockReturnValue("other");
+      expect(
+        await AutoSwitchService.switchForImageExhaustion("other", "app"),
+      ).toBe(true);
+    });
+
+    it("keeps retrying later instead of giving up when every candidate failed", async () => {
+      vi.useFakeTimers();
+      try {
+        const { switchCloudAccount } =
+          await import("@/modules/cloud-account/ipc/handler");
+        const { AutoSwitchService, CloudAccountSettingsStore } = await load([
+          createAccount("current", chatAndImage(100, 0), { is_active: true }),
+          createAccount("only", chatAndImage(90, 100)),
+        ]);
+        enableAutoSwitch(CloudAccountSettingsStore);
+        vi.mocked(switchCloudAccount).mockRejectedValueOnce(new Error("boom"));
+        const attempt = () =>
+          AutoSwitchService.switchForImageExhaustion("current", "app");
+        await expect(attempt()).rejects.toThrow("boom");
+        vi.advanceTimersByTime(60_000);
+        await expect(attempt()).rejects.toThrow("retrying later");
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(await attempt()).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("chains through accounts as each runs dry, and asks to retry when looping too fast", async () => {
+      const { AutoSwitchService, CloudAccountSettingsStore } = await load([
+        createAccount("current", chatAndImage(100, 0), { is_active: true }),
+        createAccount("b", chatAndImage(90, 100)),
+      ]);
+      enableAutoSwitch(CloudAccountSettingsStore);
+      const attempt = () =>
+        AutoSwitchService.switchForImageExhaustion("current", "app");
+      expect(await attempt()).toBe(true);
+      expect(await attempt()).toBe(true);
+      await expect(attempt()).rejects.toThrow("circuit breaker");
     });
 
     it("ignores a 429 for an account that is no longer active", async () => {

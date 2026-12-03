@@ -93,7 +93,14 @@ export class AutoSwitchService {
   private static readonly CIRCUIT_BREAKER_WINDOW_MS = 30 * 1000; // 30 seconds
   private static readonly EXHAUSTION_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
+  private static readonly FAILED_CANDIDATE_COOLDOWN_MS = 10 * 60 * 1000;
+  private static failedImageCandidates = new Map<string, number>();
+  /** Backoff belongs to the account being left, so a manual switch clears it. */
+  private static imageRetry = { accountId: "", failures: 0, atMs: 0 };
+
   static resetCircuitBreakerForTesting(): void {
+    this.failedImageCandidates.clear();
+    this.imageRetry = { accountId: "", failures: 0, atMs: 0 };
     this.switchTimestamps = [];
     this.lastExhaustionNotificationTime = 0;
     this.inFlightAutoSwitchPromise = null;
@@ -254,6 +261,7 @@ export class AutoSwitchService {
     currentAccountId: string,
     activeModel?: string,
     needsImage = activeModel ? isImageModelId(activeModel) : false,
+    excludedIds: ReadonlySet<string> = new Set(),
   ): Promise<CloudAccount | null> {
     const accounts = await CloudAccountRepo.getAccounts();
     const config =
@@ -264,8 +272,18 @@ export class AutoSwitchService {
       ) || {};
 
     // Filter potential candidates
+    const now = Date.now();
+    // Read directly: a cached quota without the image model cannot show its mark.
+    const imageMarks = needsImage
+      ? CloudAccountSettingsStore.getImageQuotaMarks()
+      : {};
     const candidates = accounts.filter((acc) => {
-      if (acc.id === currentAccountId) return false;
+      if (acc.id === currentAccountId || excludedIds.has(acc.id)) return false;
+      if (
+        Object.values(imageMarks[acc.id] ?? {}).some((reset) => reset > now)
+      ) {
+        return false;
+      }
       if (acc.status !== "active") return false; // Rate limited or expired accounts are skipped
       if (!acc.quota) return false; // No quota data means risky
       if (needsImage && this.isImageDepleted(acc)) return false;
@@ -738,7 +756,10 @@ export class AutoSwitchService {
    * an account that still has image quota. Chat turns do not block it, and with
    * no image-fresh account it stays put without an exhaustion notice.
    */
-  static async switchForImageExhaustion(accountId: string): Promise<boolean> {
+  static async switchForImageExhaustion(
+    accountId: string,
+    target?: AntigravityAppTarget,
+  ): Promise<boolean> {
     const enabled = CloudAccountSettingsStore.getSetting(
       "auto_switch_enabled",
       false,
@@ -748,28 +769,40 @@ export class AutoSwitchService {
 
     const effectiveTarget = CloudAccountSettingsStore.isUnifiedMode()
       ? "all"
-      : undefined;
+      : target;
 
     return await runWithSwitchGuard("cloud-account-switch", async () => {
-      const activeId = CloudAccountSettingsStore.getActiveAccountIdForTarget(
-        effectiveTarget === "all" ? undefined : effectiveTarget,
-      );
+      const activeId =
+        CloudAccountSettingsStore.getActiveAccountIdForTarget(target);
       if (activeId !== accountId) return false; // Already moved on.
 
+      const now = Date.now();
+      if (
+        this.imageRetry.accountId === accountId &&
+        now < this.imageRetry.atMs
+      ) {
+        throw new Error("Image switch is waiting before its next retry");
+      }
       const accounts = await CloudAccountRepo.getAccounts();
       if (this.isCircuitBreakerTripped(accounts.length)) {
-        logger.warn(
-          "AutoSwitch (image): Switch loop circuit breaker tripped; not switching.",
-        );
-        return false;
+        throw new Error("Switch loop circuit breaker tripped; retrying later");
       }
 
+      const unusable = new Set(
+        [...this.failedImageCandidates]
+          .filter(([, untilMs]) => untilMs > now)
+          .map(([id]) => id),
+      );
       const nextAccount = await this.findBestAccount(
         accountId,
         undefined,
         true,
+        unusable,
       );
       if (!nextAccount) {
+        if (unusable.size > 0) {
+          throw new Error("Every image-fresh account failed; retrying later");
+        }
         logger.info(
           "AutoSwitch (image): Image quota exhausted but no image-fresh account available; staying on current account.",
         );
@@ -779,10 +812,22 @@ export class AutoSwitchService {
       logger.info(
         `AutoSwitch (image): Image quota exhausted; switching to ${nextAccount.email}...`,
       );
-      await switchCloudAccount(nextAccount.id, effectiveTarget, {
-        source: "auto_switch",
-        reason: "quota_exhausted",
-      });
+      try {
+        const result = await switchCloudAccount(
+          nextAccount.id,
+          effectiveTarget,
+          { source: "auto_switch", reason: "quota_exhausted" },
+        );
+        // An "all" switch reports failures instead of throwing.
+        const failure = result?.failedTargets?.find(
+          (failed) => failed.target === (target ?? "app"),
+        );
+        if (failure) throw new Error(failure.error);
+      } catch (error) {
+        this.recordImageSwitchFailure(accountId, nextAccount.id, now);
+        throw error;
+      }
+      this.imageRetry = { accountId: "", failures: 0, atMs: 0 };
       this.recordSwitch();
       try {
         new Notification({
@@ -794,6 +839,25 @@ export class AutoSwitchService {
       }
       return true;
     });
+  }
+
+  /** Tries a different account next time and waits longer after each failure, so it never restarts Antigravity in a loop. */
+  private static recordImageSwitchFailure(
+    accountId: string,
+    candidateId: string,
+    nowMs: number,
+  ): void {
+    this.failedImageCandidates.set(
+      candidateId,
+      nowMs + this.FAILED_CANDIDATE_COOLDOWN_MS,
+    );
+    const failures =
+      this.imageRetry.accountId === accountId ? this.imageRetry.failures : 0;
+    this.imageRetry = {
+      accountId,
+      failures: failures + 1,
+      atMs: nowMs + Math.min(15_000 * 2 ** failures, 5 * 60_000),
+    };
   }
 
   static getAccountModelQuota(account: CloudAccount, modelId?: string): number {
