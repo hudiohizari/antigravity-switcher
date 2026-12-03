@@ -418,10 +418,7 @@ async function hasClosableTargetProcess(
       commandLine.includes("antigravity-switcher") ||
       candidate.name.toLowerCase().includes("switcher");
 
-    if (
-      !(resolvedTarget === "cli" && isAgyBinary) &&
-      isSelfCandidate
-    ) {
+    if (!(resolvedTarget === "cli" && isAgyBinary) && isSelfCandidate) {
       return false;
     }
 
@@ -451,10 +448,7 @@ async function findClosableTargetProcesses(
       commandLine.includes("antigravity-switcher") ||
       candidate.name.toLowerCase().includes("switcher");
 
-    if (
-      !(resolvedTarget === "cli" && isAgyBinary) &&
-      isSelfCandidate
-    ) {
+    if (!(resolvedTarget === "cli" && isAgyBinary) && isSelfCandidate) {
       return false;
     }
     return isClosableTargetProcessCandidate(candidate, target);
@@ -703,69 +697,84 @@ function getAntigravityUriProtocol(target: AntigravityAppTarget): string {
   return target === "ide" ? "antigravity-ide" : "antigravity";
 }
 
-async function startAntigravityByExecutable(
-  executablePath: string,
-  target?: AntigravityAppTarget | null,
-  configuredArgs: string[] = [],
+/** Variables that would change how Antigravity itself runs if it inherited them from the Switcher. */
+const LAUNCH_ENV_BLOCKLIST = [
+  "ELECTRON_RUN_AS_NODE",
+  "NODE_OPTIONS",
+  "CFFIXED_USER_HOME",
+];
+
+function getLaunchEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of LAUNCH_ENV_BLOCKLIST) delete env[name];
+  return env;
+}
+
+/**
+ * Starts a detached process and rejects if the OS could not start it. With
+ * waitForExit (launcher commands such as "open") a non-zero exit also rejects.
+ */
+function spawnDetached(
+  command: string,
+  args: string[],
+  options: { cwd?: string; waitForExit?: boolean } = {},
 ): Promise<void> {
-  const appName =
-    resolveAntigravityAppTarget(target) === "ide"
-      ? "Antigravity IDE"
-      : "Antigravity";
-  if (process.platform === "darwin") {
-    const appIndex = executablePath.toLowerCase().indexOf(".app");
-    if (appIndex >= 0) {
-      const appPath = executablePath.slice(0, appIndex + 4);
-      const openArgs = [appPath];
-      if (configuredArgs.length > 0) {
-        openArgs.push("--args", ...configuredArgs);
-      }
-      const child = spawn("open", openArgs, {
-        detached: true,
-        stdio: "ignore",
-      });
-      child.unref();
-      return;
-    }
-
-    if (!executablePath) {
-      const openArgs = ["-a", appName];
-      if (configuredArgs.length > 0) {
-        openArgs.push("--args", ...configuredArgs);
-      }
-      const child = spawn("open", openArgs, {
-        detached: true,
-        stdio: "ignore",
-      });
-      child.unref();
-      return;
-    }
-
-    const child = spawn(executablePath, configuredArgs, {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
       detached: true,
       stdio: "ignore",
+      env: getLaunchEnv(),
+      ...(options.cwd ? { cwd: options.cwd } : {}),
     });
+    child.on("error", reject);
+    if (options.waitForExit) {
+      const timer = setTimeout(resolve, PROCESS_STARTUP_TIMEOUT_MS);
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        if (code) reject(new Error(`${command} exited with code ${code}`));
+        else resolve();
+      });
+    } else {
+      child.once("spawn", () => resolve());
+    }
     child.unref();
+  });
+}
+
+async function startAntigravityByExecutable(
+  executablePath: string,
+  target: AntigravityAppTarget,
+  configuredArgs: string[],
+  linuxGpuSafe: boolean,
+): Promise<void> {
+  if (process.platform === "darwin") {
+    const appIndex = executablePath.toLowerCase().indexOf(".app");
+    if (executablePath && appIndex < 0) {
+      await spawnDetached(executablePath, configuredArgs);
+      return;
+    }
+    const openArgs = executablePath
+      ? [executablePath.slice(0, appIndex + 4)]
+      : ["-a", target === "ide" ? "Antigravity IDE" : "Antigravity"];
+    if (configuredArgs.length > 0) {
+      openArgs.push("--args", ...configuredArgs);
+    }
+    await spawnDetached("open", openArgs, { waitForExit: true });
     return;
   }
 
+  if (!executablePath) {
+    throw new Error("Unable to locate Antigravity executable path");
+  }
+
   if (process.platform === "win32") {
-    if (!executablePath) {
-      throw new Error(`Unable to locate Antigravity executable path`);
-    }
-    const child = spawn(executablePath, configuredArgs, {
-      detached: true,
-      stdio: "ignore",
+    await spawnDetached(executablePath, configuredArgs, {
       cwd: path.win32.dirname(executablePath),
     });
-    child.unref();
     return;
   }
 
   if (isWsl()) {
-    if (!executablePath) {
-      throw new Error(`Unable to locate Antigravity executable path`);
-    }
     const windowsExecutablePath = executablePath
       .replace(/^\/mnt\/([a-z])\//, (_, drive) => `${drive.toUpperCase()}:\\`)
       .replace(/\//g, "\\");
@@ -779,32 +788,24 @@ async function startAntigravityByExecutable(
     return;
   }
 
-  if (!executablePath) {
-    throw new Error(`Unable to locate antigravity executable path`);
-  }
-
   const launchArgs = [
     ...configuredArgs,
-    ...(shouldUseLinuxGpuSafeLaunchArgs()
-      ? [...LINUX_GPU_SAFE_LAUNCH_ARGS]
+    ...(linuxGpuSafe && shouldUseLinuxGpuSafeLaunchArgs()
+      ? LINUX_GPU_SAFE_LAUNCH_ARGS
       : []),
   ];
   if (launchArgs.length > 0) {
-    logger.info(`Linux launch with GPU-safe args: ${launchArgs.join(" ")}`);
+    logger.info(`Linux launch args: ${launchArgs.join(" ")}`);
   }
-
-  const child = spawn(executablePath, launchArgs, {
-    detached: true,
-    stdio: "ignore",
-  });
-  child.unref();
+  await spawnDetached(executablePath, launchArgs);
 }
 
+const startsInFlight = new Map<AntigravityAppTarget, Promise<void>>();
+
 /**
- * Starts the Antigravity process.
- * @param edition The IDE edition to start ('1.x' or '2.0'). Defaults to '1.x'.
- * @param useUri {boolean} Whether to use the URI protocol to start Antigravity.
- * @returns {Promise<void>} A promise that resolves when the process starts.
+ * Starts Antigravity unless it is running. Simultaneous calls for one target
+ * (a double-click, or a switch racing the button) share a single launch.
+ * @param useUri Whether the URI protocol may be used when no executable can be launched.
  */
 export async function startAntigravity(
   target?: AntigravityAppTarget | null,
@@ -819,10 +820,21 @@ export async function startAntigravity(
       "CLI_TERMINAL_ONLY: Antigravity CLI is executed via terminal commands ('agy <command>') and cannot be started as a desktop background process.",
     );
   }
-  const appName = resolvedTarget === "ide" ? "Antigravity IDE" : "Antigravity";
-  const configuredArgs = getConfiguredAntigravityArgs(resolvedTarget);
-  const shouldUseUri =
-    resolvedTarget === "app" && useUri && configuredArgs.length === 0;
+
+  const inFlight = startsInFlight.get(resolvedTarget);
+  if (inFlight) return inFlight;
+  const start = launchAntigravity(resolvedTarget, useUri).finally(() => {
+    startsInFlight.delete(resolvedTarget);
+  });
+  startsInFlight.set(resolvedTarget, start);
+  return start;
+}
+
+async function launchAntigravity(
+  target: AntigravityAppTarget,
+  useUri: boolean,
+): Promise<void> {
+  const appName = target === "ide" ? "Antigravity IDE" : "Antigravity";
   logger.info(`Starting ${appName}...`);
 
   if (await isProcessRunning(target)) {
@@ -830,54 +842,59 @@ export async function startAntigravity(
     return;
   }
 
-  if (shouldUseUri) {
-    logger.info("Using URI protocol to start...");
-    const uri = `${getAntigravityUriProtocol(resolvedTarget)}://oauth-success`;
-
-    if (await openUri(uri)) {
-      logger.info(`${appName} URI launch command sent`);
-
-      if (
-        await waitForAntigravityStartup(
-          PROCESS_STARTUP_TIMEOUT_MS,
-          PROCESS_STARTUP_POLL_INTERVAL_MS,
-          resolvedTarget,
-        )
-      ) {
-        logger.info(`${appName} process detected after URI launch`);
-        return;
-      }
-
-      logger.warn(
-        `URI launch did not start ${appName}. Falling back to executable launch.`,
-      );
-    } else {
-      logger.warn("URI launch failed, trying executable path...");
-    }
-  }
-
-  // Fallback to executable path
-  logger.info("Using executable path to start...");
-  const executablePath = getAntigravityExecutablePath(target);
+  const configuredArgs = getConfiguredAntigravityArgs(target);
+  const waitForStartup = () =>
+    waitForAntigravityStartup(
+      PROCESS_STARTUP_TIMEOUT_MS,
+      PROCESS_STARTUP_POLL_INTERVAL_MS,
+      target,
+    );
 
   try {
-    await startAntigravityByExecutable(executablePath, target, configuredArgs);
+    const executablePath = getAntigravityExecutablePath(target);
+    // The app starts with normal graphics first; GPU-safe flags are its retry.
+    await startAntigravityByExecutable(
+      executablePath,
+      target,
+      configuredArgs,
+      target === "ide",
+    );
     logger.info(`${appName} launch command sent`);
+    if (await waitForStartup()) return;
 
-    if (process.platform === "linux" && !isWsl()) {
-      const started = await waitForAntigravityStartup(
-        PROCESS_STARTUP_TIMEOUT_MS,
-        PROCESS_STARTUP_POLL_INTERVAL_MS,
+    if (
+      target === "app" &&
+      !isWsl() &&
+      shouldUseLinuxGpuSafeLaunchArgs() &&
+      process.platform === "linux"
+    ) {
+      logger.warn(`${appName} did not start; retrying with GPU-safe flags`);
+      await startAntigravityByExecutable(
+        executablePath,
         target,
+        configuredArgs,
+        true,
       );
-      if (!started) {
-        logger.warn(
-          `${appName} launch command completed, but process startup could not be confirmed on Linux.`,
-        );
+      if (await waitForStartup()) return;
+    }
+    // Slow is not failed: a URI now would give a starting app a second window.
+    logger.warn(
+      `${appName} launch command completed, but process startup could not be confirmed.`,
+    );
+  } catch (error) {
+    // Last resort: a URI reaching Antigravity (2.37) while it starts opens a
+    // second window, so it is only used when nothing could be launched at all.
+    const canUseUri = target === "app" && useUri && configuredArgs.length === 0;
+    if (canUseUri) {
+      logger.warn(`Could not launch ${appName} directly, trying URI`, error);
+      if (
+        await openUri(`${getAntigravityUriProtocol(target)}://oauth-success`)
+      ) {
+        await waitForStartup();
+        return;
       }
     }
-  } catch (error) {
-    logger.error(`Failed to start ${appName} via executable`, error);
+    logger.error(`Failed to start ${appName}`, error);
     throw error;
   }
 }
