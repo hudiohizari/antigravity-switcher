@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ImageQuotaExhaustionDetector } from "@/modules/cloud-account/services/ImageQuotaExhaustionDetector";
 import type { CloudAccount } from "@/modules/cloud-account/types";
 import type { AntigravityAppTarget } from "@/shared/platform/antigravityAppTarget";
 
@@ -263,6 +264,23 @@ describe("Multi-Target Cloud Account Switch & Option B Partial Failure", () => {
     await expect(switchCloudAccount("acc-1", "ide")).rejects.toThrow(
       /TARGET_NOT_INSTALLED/,
     );
+  });
+
+  it("marks the outgoing account's image errors before switching, and switches even if that fails", async () => {
+    const order: string[] = [];
+    const scan = vi
+      .spyOn(ImageQuotaExhaustionDetector, "scan")
+      .mockImplementation(async () => {
+        order.push("scan");
+        throw new Error("disk error");
+      });
+    mocks.executeSwitchFlow.mockImplementationOnce(async () => {
+      order.push("switch");
+      return { target: "app", wasRunning: false, restarted: true };
+    });
+    await switchCloudAccount("acc-1", "app");
+    scan.mockRestore();
+    expect(order).toEqual(["scan", "switch"]);
   });
 
   it("switches a single installed target successfully with restarted metadata", async () => {

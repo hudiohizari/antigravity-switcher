@@ -77,6 +77,7 @@ import {
   isRetryableInvalidGrantRefreshError,
 } from "@/modules/cloud-account/services/CloudAccountRefreshService";
 import { clearValidationHealthAfterSuccessfulProbe } from "@/modules/cloud-account/services/CloudAccountHealthService";
+import { ImageQuotaExhaustionDetector } from "@/modules/cloud-account/services/ImageQuotaExhaustionDetector";
 import { applyImageQuotaMarks } from "@/modules/cloud-account/utils/image-quota-exhaustion";
 
 /** Keeps a freshly refreshed account consistent with what getAccounts returns. */
@@ -986,6 +987,11 @@ export async function switchCloudAccount(
           });
         },
       );
+
+      // Last chance to mark the outgoing account before its errors stop counting.
+      await ImageQuotaExhaustionDetector.scan().catch((error) => {
+        logger.warn("ImageQuota: scan before switch failed", error);
+      });
 
       if (appTarget === "all") {
         const candidateTargets: AntigravityAppTarget[] = ["app", "ide", "cli"];
