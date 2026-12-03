@@ -5,6 +5,7 @@ import { cloudAccountEvents } from "./cloud-account-events";
 import {
   type ImageQuotaExhaustionEvent,
   type ImageQuotaMarks,
+  findUnrecognizedImageQuotaError,
   mergeImageQuotaMark,
   parseImageQuotaExhaustion,
 } from "@/modules/cloud-account/utils/image-quota-exhaustion";
@@ -26,8 +27,10 @@ const TRANSCRIPT_PATH = path.join(
 const BRAIN_TARGETS: AntigravityAppTarget[] = ["app", "ide"];
 
 export interface NewImageExhaustion {
+  target: AntigravityAppTarget;
   accountId: string;
   eventMs: number;
+  resetAtMs: number;
 }
 
 interface FileStamp {
@@ -37,79 +40,98 @@ interface FileStamp {
 
 /**
  * Reads Google's image-generation 429s from Antigravity transcripts and marks
- * the account that was active when they happened. Attribution is skipped
- * whenever it would be ambiguous.
+ * the account that was active when they happened. Each target has its own
+ * transcripts and account, so one failed target never blinds the others. The CLI
+ * is excluded: a running CLI keeps its old account after a switch.
  */
 export class ImageQuotaExhaustionDetector {
   private static scanned = new Map<string, FileStamp>();
-  /** Newest 429 already handled, so each failure triggers at most one switch. */
-  private static lastHandledEventMs = 0;
-  /** Newest 429 seen, kept because its transcript is not re-read once unchanged. */
-  private static latest: NewImageExhaustion | null = null;
-  private static inFlight: Promise<NewImageExhaustion | null> | null = null;
+  /** Newest 429 already handled per target, so each failure triggers at most one switch. */
+  private static lastHandledEventMs = new Map<AntigravityAppTarget, number>();
+  /** Newest 429 seen per target, kept because its transcript is not re-read once unchanged. */
+  private static latest = new Map<AntigravityAppTarget, NewImageExhaustion>();
+  private static warnedErrors = new Set<string>();
+  private static inFlight: Promise<NewImageExhaustion[]> | null = null;
 
   static resetStateForTesting(): void {
     this.scanned.clear();
-    this.lastHandledEventMs = 0;
-    this.latest = null;
+    this.lastHandledEventMs.clear();
+    this.latest.clear();
+    this.warnedErrors.clear();
     this.inFlight = null;
   }
 
   /**
-   * Records image-quota marks and returns the active account when a 429 newer
-   * than the last handled one was found; call acknowledge() once it is handled.
+   * Records image-quota marks and returns each target's active account that has
+   * a 429 newer than the last handled one; call acknowledge() once handled.
    */
-  static scan(nowMs = Date.now()): Promise<NewImageExhaustion | null> {
+  static scan(nowMs = Date.now()): Promise<NewImageExhaustion[]> {
     this.inFlight ??= this.runScan(nowMs).finally(() => {
       this.inFlight = null;
     });
     return this.inFlight;
   }
 
-  static acknowledge(eventMs: number): void {
-    this.lastHandledEventMs = Math.max(this.lastHandledEventMs, eventMs);
+  static acknowledge({ target, eventMs }: NewImageExhaustion): void {
+    this.lastHandledEventMs.set(
+      target,
+      Math.max(this.lastHandledEventMs.get(target) ?? 0, eventMs),
+    );
   }
 
-  private static async runScan(
-    nowMs: number,
-  ): Promise<NewImageExhaustion | null> {
+  private static async runScan(nowMs: number): Promise<NewImageExhaustion[]> {
     const state = CloudAccountSettingsStore.getOperationalState();
-    if (!state.isPhysicallyUnified || !state.activeAccountId) {
-      return null;
-    }
-
     const targets: AntigravityAppTarget[] =
       state.installedTargets.length > 0 ? state.installedTargets : ["app"];
+
+    const pending: NewImageExhaustion[] = [];
+    for (const target of BRAIN_TARGETS.filter((t) => targets.includes(t))) {
+      const accountId = state.targetAccounts[target];
+      const found = accountId
+        ? await this.scanTarget(target, accountId, nowMs)
+        : null;
+      if (found) pending.push(found);
+    }
+    return pending;
+  }
+
+  private static async scanTarget(
+    target: AntigravityAppTarget,
+    accountId: string,
+    nowMs: number,
+  ): Promise<NewImageExhaustion | null> {
+    const brainDir = getAntigravityBrainDir(target);
     const countFromMs =
-      this.resolveActiveSince(targets, nowMs) + ACTIVATION_GRACE_MS;
-    if (countFromMs > nowMs) {
+      this.resolveActiveSince(target, nowMs) + ACTIVATION_GRACE_MS;
+    if (!brainDir || countFromMs > nowMs) {
       return null;
     }
 
-    const events: ImageQuotaExhaustionEvent[] = [];
-    for (const target of BRAIN_TARGETS.filter((t) => targets.includes(t))) {
-      const brainDir = getAntigravityBrainDir(target);
-      if (brainDir) {
-        events.push(...(await this.collectEvents(brainDir, countFromMs)));
-      }
-    }
-
+    const events = await this.collectEvents(brainDir, countFromMs);
     const fresh = events.filter(
       (event) => event.occurredAtMs >= countFromMs && event.resetAtMs > nowMs,
     );
     if (fresh.length > 0) {
-      const newestMs = Math.max(...fresh.map((event) => event.occurredAtMs));
-      if (newestMs > (this.latest?.eventMs ?? 0)) {
-        this.latest = { accountId: state.activeAccountId, eventMs: newestMs };
+      const newest = fresh.reduce((a, b) =>
+        b.occurredAtMs > a.occurredAtMs ? b : a,
+      );
+      if (newest.occurredAtMs > (this.latest.get(target)?.eventMs ?? 0)) {
+        this.latest.set(target, {
+          target,
+          accountId,
+          eventMs: newest.occurredAtMs,
+          resetAtMs: newest.resetAtMs,
+        });
       }
-      this.recordMarks(state.activeAccountId, fresh, nowMs);
+      this.recordMarks(accountId, fresh, nowMs);
     }
 
-    const latest = this.latest;
+    const latest = this.latest.get(target);
     return latest &&
-      latest.accountId === state.activeAccountId &&
+      latest.accountId === accountId &&
       latest.eventMs >= countFromMs &&
-      latest.eventMs > this.lastHandledEventMs
+      latest.resetAtMs > nowMs &&
+      latest.eventMs > (this.lastHandledEventMs.get(target) ?? 0)
       ? latest
       : null;
   }
@@ -152,21 +174,15 @@ export class ImageQuotaExhaustionDetector {
     );
   }
 
-  /** Latest activation across installed targets; unknown times start now so older errors never count. */
+  /** Unknown or future (clock moved back) times start now, so older errors never count. */
   private static resolveActiveSince(
-    targets: AntigravityAppTarget[],
+    target: AntigravityAppTarget,
     nowMs: number,
   ): number {
-    let since = 0;
-    for (const target of targets) {
-      let targetSince = CloudAccountSettingsStore.getActiveSince(target);
-      if (targetSince === undefined) {
-        targetSince = nowMs;
-        CloudAccountSettingsStore.setActiveSince(target, nowMs);
-      }
-      since = Math.max(since, targetSince);
-    }
-    return since;
+    const since = CloudAccountSettingsStore.getActiveSince(target);
+    if (since !== undefined && since <= nowMs) return since;
+    CloudAccountSettingsStore.setActiveSince(target, nowMs);
+    return nowMs;
   }
 
   private static async collectEvents(
@@ -199,14 +215,35 @@ export class ImageQuotaExhaustionDetector {
       if (previous?.mtimeMs === stat.mtimeMs && previous.size === stat.size) {
         continue;
       }
+
+      let lines: string[];
+      try {
+        lines = await readTailLines(filePath, stat.size);
+      } catch (error) {
+        // Not stamped, so the next scan retries it; other transcripts still count.
+        logger.warn(`ImageQuota: could not read ${filePath}`, error);
+        continue;
+      }
       this.scanned.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size });
 
-      for (const line of await readTailLines(filePath, stat.size)) {
+      for (const line of lines) {
         const event = parseImageQuotaExhaustion(line);
         if (event) events.push(event);
+        else this.warnIfUnrecognized(line);
       }
     }
     return events;
+  }
+
+  private static warnIfUnrecognized(line: string): void {
+    const error = findUnrecognizedImageQuotaError(line);
+    if (!error) return;
+    const shape = error.replace(/\d+/g, "#").slice(0, 200);
+    if (this.warnedErrors.has(shape)) return;
+    this.warnedErrors.add(shape);
+    logger.warn(
+      `ImageQuota: unrecognized image error, not switching: ${error.slice(0, 300)}`,
+    );
   }
 }
 
@@ -218,8 +255,8 @@ async function readTailLines(
   const handle = await fs.promises.open(filePath, "r");
   try {
     const buffer = Buffer.alloc(length);
-    await handle.read(buffer, 0, length, size - length);
-    const lines = buffer.toString("utf8").split("\n");
+    const { bytesRead } = await handle.read(buffer, 0, length, size - length);
+    const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
     // A partial first line from a truncated read is not valid JSON; drop it explicitly.
     return length < size ? lines.slice(1) : lines;
   } finally {

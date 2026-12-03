@@ -363,11 +363,18 @@ export class CloudMonitorService {
   /** Marks image-dry accounts and switches once per new image-generation 429. */
   static async checkImageExhaustion(): Promise<void> {
     try {
-      const exhaustion = await ImageQuotaExhaustionDetector.scan();
-      if (exhaustion) {
-        await AutoSwitchService.switchForImageExhaustion(exhaustion.accountId);
-        // Only after the attempt completes, so a failed switch retries next tick.
-        ImageQuotaExhaustionDetector.acknowledge(exhaustion.eventMs);
+      for (const exhaustion of await ImageQuotaExhaustionDetector.scan()) {
+        try {
+          await AutoSwitchService.switchForImageExhaustion(
+            exhaustion.accountId,
+            exhaustion.target,
+          );
+          // Only after the attempt completes, so a failed switch retries later.
+          ImageQuotaExhaustionDetector.acknowledge(exhaustion);
+        } catch (error) {
+          // One target's failure must not starve the next.
+          logger.warn("CloudMonitor: Image switch failed, will retry", error);
+        }
       }
     } catch (error) {
       logger.warn("CloudMonitor: Image quota check failed", error);
