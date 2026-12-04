@@ -1,3 +1,5 @@
+import path from "path";
+import os from "os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -15,6 +17,13 @@ import {
 } from "@/modules/chat-resume/ChatResumeDispatcher";
 import { SessionContinuityBuffer } from "@/modules/chat-resume/SessionContinuityBuffer";
 import { chatResumeEvents } from "@/modules/chat-resume/telemetry";
+
+// Never read the real Antigravity log of the machine running the tests.
+const NO_ANTIGRAVITY_LOG = path.join(
+  os.tmpdir(),
+  "no-antigravity",
+  "main.log",
+);
 
 describe("ChatResumeDispatcher", () => {
   let buffer: SessionContinuityBuffer;
@@ -774,7 +783,7 @@ describe("ChatResumeDispatcher", () => {
     it("waits for dynamically discovered port when port is restarting", async () => {
       const { PortDiscoveryService } =
         await import("@/modules/relay/port-discovery");
-      const mockPortDiscovery = new PortDiscoveryService();
+      const mockPortDiscovery = new PortDiscoveryService({ logPath: NO_ANTIGRAVITY_LOG });
       dispatcher.bindPortDiscovery(mockPortDiscovery);
 
       const snapshot = buffer.store({
@@ -838,7 +847,7 @@ describe("ChatResumeDispatcher", () => {
     it("dynamically aborts active handshake on dead port and pivots to new port on port-changed event without dropping snapshots", async () => {
       const { PortDiscoveryService } =
         await import("@/modules/relay/port-discovery");
-      const mockPortDiscovery = new PortDiscoveryService();
+      const mockPortDiscovery = new PortDiscoveryService({ logPath: NO_ANTIGRAVITY_LOG });
       dispatcher.bindPortDiscovery(mockPortDiscovery);
 
       const snapshot = buffer.store({
@@ -1024,7 +1033,7 @@ describe("ChatResumeDispatcher", () => {
     it("returns null if port discovery wait times out without discovering a port", async () => {
       const { PortDiscoveryService } =
         await import("@/modules/relay/port-discovery");
-      const mockPortDiscovery = new PortDiscoveryService();
+      const mockPortDiscovery = new PortDiscoveryService({ logPath: NO_ANTIGRAVITY_LOG });
       dispatcher.bindPortDiscovery(mockPortDiscovery);
       vi.spyOn(dispatcher as any, "waitForPort").mockResolvedValue(null);
 
@@ -1131,7 +1140,7 @@ describe("ChatResumeDispatcher", () => {
       const { PortDiscoveryService } =
         await import("@/modules/relay/port-discovery");
 
-      const mockDiscovery = new PortDiscoveryService();
+      const mockDiscovery = new PortDiscoveryService({ logPath: NO_ANTIGRAVITY_LOG });
       const stopSpy = vi.spyOn(mockDiscovery, "stop");
 
       const server = new RelayServer({

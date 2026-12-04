@@ -38,6 +38,9 @@ import {
 } from "../helpers/mock-upstream";
 import { AuthRateLimiter } from "@/modules/relay/relay-auth";
 
+// Never read the real Antigravity log of the machine running the tests.
+const NO_ANTIGRAVITY_LOG = path.join(os.tmpdir(), "no-antigravity", "main.log");
+
 describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
   let mockUpstream: MockUpstreamServer;
   let upstreamPort: number;
@@ -1243,7 +1246,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
 
   describe("Exhaustive Branch Coverage & Deep Lifecycle Edge Cases", () => {
     it("initializes PortDiscoveryService with options.upstreamPort if specified", () => {
-      const customDiscovery = new PortDiscoveryService();
+      const customDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const serverWithPort = new RelayServer({
         upstreamPort: 59999,
         portDiscovery: customDiscovery,
@@ -1463,7 +1468,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
         connect: vi.fn(async () => {}),
       } as any;
 
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const server = new RelayServer({
         upstreamBridge: customBridge,
         portDiscovery: dummyDiscovery,
@@ -1476,7 +1483,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
     });
 
     it("start respects port and host overrides in start options", async () => {
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const server = new RelayServer({
         portDiscovery: dummyDiscovery,
         config: {
@@ -1541,7 +1550,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
     });
 
     it("associates deviceId with existing unassociated session in non-pairing mode", async () => {
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       dummyDiscovery.setPort(upstreamPort);
       const noPairServer = new RelayServer({
         config: {
@@ -1686,7 +1697,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
     });
 
     it("suppresses wss close and app close errors in stop()", async () => {
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const server = new RelayServer({
         portDiscovery: dummyDiscovery,
         config: { port: 0 },
@@ -1746,7 +1759,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
 
     it("triggers broadcastHeartbeat periodically when heartbeatIntervalMs is set", () => {
       vi.useFakeTimers();
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const hbServer = new RelayServer({
         config: { heartbeatIntervalMs: 50 },
         portDiscovery: dummyDiscovery,
@@ -1765,7 +1780,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
     });
 
     it("handles bridgeWebSocket edge cases including revoked device recovery and rate limiting", () => {
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const pairServer = new RelayServer({
         config: { requirePairing: true, port: 0 },
         portDiscovery: dummyDiscovery,
@@ -2100,7 +2117,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
     });
 
     it("handles customUpstreamBridge.connect error on start cleanly", async () => {
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const customBridge = {
         connect: vi.fn().mockRejectedValue(new Error("connect failed")),
         disconnect: vi.fn(),
@@ -2132,7 +2151,9 @@ describe("RelayServer Exhaustive Edge Cases & 100% Coverage Suite", () => {
     });
 
     it("setupWebSocketUpgradeHandler returns early if app or server is missing", () => {
-      const dummyDiscovery = new PortDiscoveryService();
+      const dummyDiscovery = new PortDiscoveryService({
+        logPath: NO_ANTIGRAVITY_LOG,
+      });
       const server = new RelayServer({
         portDiscovery: dummyDiscovery,
         config: { port: 0 },
