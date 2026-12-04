@@ -61,6 +61,8 @@ export interface RecordedRequest {
 export interface MockUpstreamOptions {
   csrfToken?: string;
   validateCsrf?: boolean;
+  /** Like Antigravity 2.37: refuse WebSocket upgrades whose Origin is not its own. */
+  rejectForeignOrigin?: boolean;
 }
 
 export class MockUpstreamServer {
@@ -69,6 +71,7 @@ export class MockUpstreamServer {
   private port: number = 0;
   private csrfToken: string;
   private validateCsrf: boolean;
+  private rejectForeignOrigin: boolean;
 
   public recordedRequests: RecordedRequest[] = [];
   public connectedSockets: Set<WebSocket> = new Set();
@@ -81,6 +84,7 @@ export class MockUpstreamServer {
   constructor(options?: MockUpstreamOptions) {
     this.csrfToken = options?.csrfToken ?? "mock-csrf-token-default";
     this.validateCsrf = options?.validateCsrf ?? true;
+    this.rejectForeignOrigin = options?.rejectForeignOrigin ?? true;
   }
 
   public setCustomHtml(html: string | null): void {
@@ -125,6 +129,17 @@ export class MockUpstreamServer {
         const url = req.url ? new URL(req.url, "http://127.0.0.1") : null;
         if (url?.pathname === "/connect-websocket") {
           this.recordedWsHeaders.push(req.headers);
+
+          const origin = req.headers.origin;
+          if (
+            this.rejectForeignOrigin &&
+            origin !== undefined &&
+            origin !== `https://127.0.0.1:${this.port}`
+          ) {
+            socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+            socket.destroy();
+            return;
+          }
 
           if (this.validateCsrf) {
             const clientCsrf = req.headers["x-codeium-csrf-token"];

@@ -1769,6 +1769,8 @@ export class RelayServer {
     ((req: IncomingMessage, socket: Duplex, head: Buffer) => void) | null =
     null;
   private activeWsConnections: Set<ActiveWsPair> = new Set();
+  /** Logged once until it changes, since the page retries every second. */
+  private lastUpstreamWsError: string | null = null;
 
   private isRunning = false;
   private startedAt?: number;
@@ -3566,6 +3568,8 @@ export class RelayServer {
         : value;
     }
     forwardHeaders["host"] = `127.0.0.1:${upstreamPort}`;
+    // Antigravity 2.37 refuses WebSocket upgrades from any origin but its own (HTTP 403).
+    forwardHeaders["origin"] = `https://127.0.0.1:${upstreamPort}`;
 
     const upstreamUrl = `wss://127.0.0.1:${upstreamPort}${req.url || "/connect-websocket"}`;
     const upstreamWs = new WebSocket(upstreamUrl, {
@@ -3636,7 +3640,11 @@ export class RelayServer {
       this.notifyStatusUpdated();
     });
 
-    upstreamWs.on("error", () => {
+    upstreamWs.on("error", (error) => {
+      if (error.message !== this.lastUpstreamWsError) {
+        this.lastUpstreamWsError = error.message;
+        logger.warn(`Relay: upstream WebSocket failed: ${error.message}`);
+      }
       this.activeWsConnections.delete(pair);
       this.sessionManager.unbindSocket(sessionId, clientWs as any);
       safeClose(clientWs, 1011, "Upstream connection error");
@@ -3646,6 +3654,7 @@ export class RelayServer {
 
   private handlePortChanged(oldPort: number | null, newPort: number): void {
     this.upstreamEpoch++;
+    this.lastUpstreamWsError = null;
     this.activeCsrfToken = null;
     if (this.csrfRefreshController) {
       this.csrfRefreshController.abort();

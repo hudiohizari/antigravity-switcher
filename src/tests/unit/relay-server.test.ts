@@ -389,6 +389,33 @@ describe("RelayServer Reverse Proxy Mirror", () => {
   });
 
   describe("WebSocket Reverse Proxying and CSRF Verification", () => {
+    it("bridges a phone browser's WebSocket, which Antigravity only accepts from its own origin", async () => {
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${relayPort}/connect-websocket`,
+        {
+          headers: {
+            origin: "http://192.168.1.20:4040",
+            "x-codeium-csrf-token": mockUpstream.getCsrfToken(),
+          },
+        },
+      );
+
+      const echoed = await new Promise<string>((resolve, reject) => {
+        ws.on("open", () => ws.send("from-phone"));
+        ws.once("message", (data) => {
+          ws.close();
+          resolve(data.toString());
+        });
+        ws.on("close", (code) => reject(new Error(`closed ${code}`)));
+        ws.on("error", reject);
+      });
+
+      expect(echoed).toBe("from-phone");
+      expect(mockUpstream.recordedWsHeaders.at(-1)?.origin).toBe(
+        `https://127.0.0.1:${upstreamPort}`,
+      );
+    });
+
     it("upgrades /connect-websocket, forwards CSRF token, and bridges bidirectional frames", async () => {
       const csrfToken = mockUpstream.getCsrfToken();
 
