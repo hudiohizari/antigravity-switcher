@@ -7,9 +7,22 @@
 // (present or future) reaches it. It does not use vi.mock, so a test file that installs its
 // own child_process mock still wins: that file imports the mock instead of the real module,
 // and this guard never sees the call.
-import { expect } from "vitest";
+import { afterAll, expect } from "vitest";
 import cp from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import "@testing-library/jest-dom/vitest";
+
+// Code under test reads and deletes Antigravity's session files under the home directory
+// (~/.gemini, the unified-session marker). Point home at a throwaway directory so no test,
+// mocked or not, can sign the developer's own Antigravity out.
+const sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), "vitest-home-"));
+process.env.HOME = sandboxHome;
+process.env.USERPROFILE = sandboxHome;
+afterAll(() => {
+  fs.rmSync(sandboxHome, { recursive: true, force: true });
+});
 
 const GUARDED_METHODS = [
   "spawn",
