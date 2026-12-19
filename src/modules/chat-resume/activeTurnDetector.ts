@@ -11,6 +11,7 @@ import {
   getAntigravityDbPaths,
 } from "@/shared/platform/paths";
 import { logger } from "@/shared/logging/logger";
+import { parseGenMetadataProtobuf } from "@/modules/context-telemetry/protobuf/genMetadataParser";
 import {
   sessionContinuityBuffer,
   SessionContinuityBuffer,
@@ -1309,6 +1310,19 @@ export function extractModelFromDatabase(
         .all() as Array<{ data: Buffer | string }>;
 
       for (const row of rows) {
+        // Decode the protobuf first: the planner row also lists the subagent model
+        // menu (gemini-3.5-flash-lite, ...), so the first model-looking string in the
+        // raw bytes is often not the model the chat runs on.
+        if (Buffer.isBuffer(row.data)) {
+          const decoded = parseGenMetadataProtobuf(row.data);
+          if (!enumModel && isValidProtoModelEnum(decoded.modelEnumRaw)) {
+            enumModel = decoded.modelEnumRaw;
+          }
+          if (!modelName && isValidModelName(decoded.modelNameRaw)) {
+            modelName = decoded.modelNameRaw;
+          }
+        }
+
         const text =
           typeof row.data === "string"
             ? row.data

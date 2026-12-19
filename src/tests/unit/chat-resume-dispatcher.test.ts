@@ -214,15 +214,7 @@ describe("ChatResumeDispatcher", () => {
               model: "gemini-1.5-pro",
               temperature: 0.2,
               plannerConfig: {
-                requestedModel: {
-                  model: "MODEL_PLACEHOLDER_M318",
-                  choice: { case: "model", value: "MODEL_PLACEHOLDER_M318" },
-                },
-                planModel: "MODEL_PLACEHOLDER_M318",
                 modelName: "gemini-1.5-pro",
-              },
-              requestedModel: {
-                model: "MODEL_PLACEHOLDER_M318",
               },
             },
             contextReferences: [],
@@ -1222,14 +1214,12 @@ describe("ChatResumeDispatcher", () => {
       });
     });
 
-    it("maps raw Gemini model names to MODEL_PLACEHOLDER_M318 with modelName preserved", () => {
+    it("keeps bare Gemini names without guessing an enum, so the chat keeps its own model", () => {
       expect(normalizeModelToProtoEnum("gemini-3.8-flash-high")).toEqual({
-        enumModel: "MODEL_PLACEHOLDER_M318",
         modelName: "gemini-3.8-flash-high",
       });
-      expect(normalizeModelToProtoEnum("gemini-2.5-pro")).toEqual({
-        enumModel: "MODEL_PLACEHOLDER_M318",
-        modelName: "gemini-2.5-pro",
+      expect(normalizeModelToProtoEnum("gemini-4-hydrogen")).toEqual({
+        modelName: "gemini-4-hydrogen",
       });
     });
 

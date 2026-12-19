@@ -1040,6 +1040,45 @@ describe("WAL Checkpoint & Active Turn Detection", () => {
     });
 
     describe("extractModelFromDatabase & Claude Model Resolution", () => {
+      it("reads the chat's own model, not the subagent menu Antigravity 2.42 puts first in planner rows", () => {
+        const varint = (value: number): number[] => {
+          const bytes: number[] = [];
+          while (value > 0x7f) {
+            bytes.push((value & 0x7f) | 0x80);
+            value >>>= 7;
+          }
+          return [...bytes, value];
+        };
+        const field = (num: number, value: Buffer): Buffer =>
+          Buffer.concat([
+            Buffer.from([...varint((num << 3) | 2), ...varint(value.length)]),
+            value,
+          ]);
+        const plannerRow = field(
+          1,
+          Buffer.concat([
+            field(5, Buffer.from("subagents: gemini-3.5-flash-lite, gemini-3.5-flash")),
+            field(19, Buffer.from("gemini-4-hydrogen")),
+            field(20, Buffer.from("model_enum: MODEL_PLACEHOLDER_M525")),
+          ]),
+        );
+
+        const db = new DatabaseConstructor(path.join(tempDir, "planner.db"));
+        db.exec(
+          `CREATE TABLE gen_metadata (id TEXT PRIMARY KEY, idx INTEGER, data BLOB);`,
+        );
+        db.prepare(`INSERT INTO gen_metadata VALUES (?, ?, ?)`).run(
+          "planner",
+          378,
+          plannerRow,
+        );
+
+        const extracted = extractModelFromDatabase(db);
+        expect(extracted?.modelName).toBe("gemini-4-hydrogen");
+        expect(extracted?.enumModel).toBe("MODEL_PLACEHOLDER_M525");
+        db.close();
+      });
+
       it("extracts authentic proto enum MODEL_PLACEHOLDER_M26 and model_name from gen_metadata binary wire format", () => {
         const dbPath = path.join(tempDir, "claude-wire.db");
         const db = new DatabaseConstructor(dbPath);

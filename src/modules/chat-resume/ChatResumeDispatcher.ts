@@ -237,19 +237,8 @@ export function normalizeModelToProtoEnum(
     };
   }
 
-  const lower = trimmed.toLowerCase();
-  if (lower.includes("gemini")) {
-    const rawValid = isValidModelName(trimmed) ? trimmed : undefined;
-    return {
-      enumModel: "MODEL_PLACEHOLDER_M318",
-      ...(validOverride
-        ? { modelName: validOverride }
-        : rawValid
-          ? { modelName: rawValid }
-          : {}),
-    };
-  }
-
+  // A bare name gets no enum: the chat then keeps its own model instead of being
+  // forced onto a guessed placeholder that newer Antigravity builds may not have.
   const rawValid = isValidModelName(trimmed) ? trimmed : undefined;
   const finalName = validOverride ?? rawValid;
   return finalName ? { modelName: finalName } : {};
