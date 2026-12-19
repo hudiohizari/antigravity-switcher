@@ -394,8 +394,19 @@ describe("antigravity-changelist", () => {
     });
 
     it("resolves changelist automatically discovering binary path when omitted", async () => {
-      const cl = await resolveInstalledChangelist();
-      expect(cl).toBe("1003475615");
+      const appPath = path.join(tempDir, "Antigravity.app");
+      const binDir = path.join(appPath, "Contents", "Resources", "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(binDir, "language_server"),
+        "dummy changelist 1012345678 with baseline",
+      );
+      vi.spyOn(pathsModule, "getAntigravityExecutablePath").mockReturnValue(
+        path.join(appPath, "Contents", "MacOS", "Antigravity"),
+      );
+
+      const cl = await resolveInstalledChangelist({ platform: "darwin" });
+      expect(cl).toBe("1012345678");
     });
 
     it("detects size change and invalidates cache with re-scan", async () => {
