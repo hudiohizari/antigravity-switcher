@@ -43,6 +43,63 @@ const ARGON_TIERS = [
   ["", "", /(?:gemini-4-argon|MODEL_PLACEHOLDER_M4(?:0[89]|1[0-79]|2[01]))/i],
 ] as const;
 
+export const FALLBACK_MODEL_CEILING: ModelCeilingDefinition = {
+  id: "unknown-model",
+  displayName: "Unknown Model",
+  pattern: /.*/,
+  maxTokens: 128_000,
+  isAuthoritative: false,
+};
+
+const THINKING_TIERS = [
+  ["low", " (Low)"],
+  ["medium", " (Medium)"],
+  ["high", " (High)"],
+  ["xhigh", " (XHigh)"],
+  ["", ""],
+] as const;
+
+/** Antigravity 2.42 families: `<family>-<tier>` and `<family>-tiered-<tier>` share a label. */
+function tieredFamilyCeilings(
+  family: string,
+  displayName: string,
+  maxTokens: number,
+  isAuthoritative: boolean,
+): ModelCeilingDefinition[] {
+  return THINKING_TIERS.map(([tier, label]) => ({
+    id: tier ? `${family}-${tier}` : family,
+    displayName: `${displayName}${label}`,
+    pattern: new RegExp(tier ? `${family}-(?:tiered-)?${tier}` : family, "i"),
+    maxTokens,
+    isAuthoritative,
+  }));
+}
+
+/**
+ * Antigravity 2.42 model placeholders -> model ids (language server GetAvailableModels),
+ * so enum-only reads (steps fallback) resolve like named gen_metadata reads.
+ */
+const PLACEHOLDER_MODEL_IDS = new Map<string, string>([
+  ["MODEL_PLACEHOLDER_M322", "gemini-3.8-flash-tiered"],
+  ["MODEL_PLACEHOLDER_M525", "gemini-4-hydrogen-high"],
+  ["MODEL_PLACEHOLDER_M526", "gemini-4-hydrogen-medium"],
+  ["MODEL_PLACEHOLDER_M527", "gemini-4-hydrogen-low"],
+  ["MODEL_PLACEHOLDER_M528", "gemini-4-hydrogen-xhigh"],
+  ["MODEL_PLACEHOLDER_M530", "gemini-4-hydrogen-tiered-high"],
+  ["MODEL_PLACEHOLDER_M531", "gemini-4-hydrogen-tiered-xhigh"],
+  ["MODEL_PLACEHOLDER_M533", "gemini-4-neon"],
+  ["MODEL_PLACEHOLDER_M536", "gemini-4-neon"],
+  ["MODEL_PLACEHOLDER_M538", "claude-opus-5-5"],
+  ["MODEL_PLACEHOLDER_M539", "claude-sonnet-5-5"],
+  ["MODEL_PLACEHOLDER_M556", "gemini-helium-high"],
+  ["MODEL_PLACEHOLDER_M557", "gemini-helium-medium"],
+  ["MODEL_PLACEHOLDER_M558", "gemini-helium-low"],
+  ["MODEL_PLACEHOLDER_M559", "gemini-helium-xhigh"],
+  ["MODEL_PLACEHOLDER_M561", "gemini-helium-tiered-high"],
+  ["MODEL_PLACEHOLDER_M562", "gemini-helium-tiered-xhigh"],
+  ["MODEL_PLACEHOLDER_M670", "gemini-4-carbon"],
+]);
+
 export const KNOWN_MODEL_CEILINGS: ModelCeilingDefinition[] = [
   ...OPUS_55_TIERS.map(([suffix, label, pattern]) => ({
     id: suffix ? `claude-5.5-opus-${suffix}` : "claude-5.5-opus",
@@ -100,6 +157,22 @@ export const KNOWN_MODEL_CEILINGS: ModelCeilingDefinition[] = [
     maxTokens: 256_000,
     isAuthoritative: true,
   })),
+  // Every 2.42 Hydrogen and Neon gen_metadata row reports max_context_tokens 512,000
+  ...tieredFamilyCeilings("gemini-4-hydrogen", "Gemini Hydrogen", 512_000, true),
+  {
+    id: "gemini-4-neon",
+    displayName: "Gemini Neon",
+    pattern: /gemini-4-neon/i,
+    maxTokens: 512_000,
+    isAuthoritative: true,
+  },
+  // Helium ceiling not observed yet: label only, ratio relies on max_context_tokens
+  ...tieredFamilyCeilings(
+    "gemini-helium",
+    "Gemini Helium",
+    FALLBACK_MODEL_CEILING.maxTokens,
+    false,
+  ),
   // Gemini 3.8 Flash (High)
   {
     id: "gemini-3.8-flash-high",
@@ -139,14 +212,6 @@ export const KNOWN_MODEL_CEILINGS: ModelCeilingDefinition[] = [
 export const CLAUDE_BOUNDARY_REGEX = /(?:^|[-_/])claude(?:[-_/]|$)/i;
 export const GEMINI_BOUNDARY_REGEX = /(?:^|[-_/])gemini(?:[-_/]|$)/i;
 
-export const FALLBACK_MODEL_CEILING: ModelCeilingDefinition = {
-  id: "unknown-model",
-  displayName: "Unknown Model",
-  pattern: /.*/,
-  maxTokens: 128_000,
-  isAuthoritative: false,
-};
-
 /**
  * Resolves the maximum context window ceiling from a model identifier or proto enum.
  */
@@ -160,7 +225,8 @@ export function resolveModelContextWindow(rawModel?: string): ModelCeilingInfo {
     };
   }
 
-  const trimmed = rawModel.trim();
+  const trimmed =
+    PLACEHOLDER_MODEL_IDS.get(rawModel.trim()) ?? rawModel.trim();
   for (const def of KNOWN_MODEL_CEILINGS) {
     if (def.pattern.test(trimmed)) {
       return {

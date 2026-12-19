@@ -139,6 +139,8 @@ describe("ContextTelemetryService (Compaction FSM, Subagents & Caching)", () => 
       expect(res1.primaryChat?.status).toBe("running");
       expect(res1.primaryChat?.activeSubagents.length).toBe(1);
       expect(res1.primaryChat?.activeSubagents[0].conversationId).toBe("subagent-456");
+      // No agent_name on the row: falls back to title
+      expect(res1.primaryChat?.activeSubagents[0].agentName).toBe("Child Subagent");
 
       // Second query with unchanged stat mtimeMs
       const res2 = await mockService.getActiveChatTelemetry("app");
@@ -345,7 +347,7 @@ describe("ContextTelemetryService (Compaction FSM, Subagents & Caching)", () => 
           if (query.includes("sqlite_master")) {
             return { get: () => ({ name: "conversation_summaries" }) };
           }
-          if (query.includes("WHERE (not_fully_idle = 1 OR status = 'CASCADE_RUN_STATUS_RUNNING')")) {
+          if (query.includes("WHERE (not_fully_idle = 1 OR status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY'))")) {
             return {
               all: () => [
                 {
@@ -409,7 +411,7 @@ describe("ContextTelemetryService (Compaction FSM, Subagents & Caching)", () => 
           if (query.includes("sqlite_master")) {
             return { get: () => ({ name: "conversation_summaries" }) };
           }
-          if (query.includes("WHERE (not_fully_idle = 1 OR status = 'CASCADE_RUN_STATUS_RUNNING')")) {
+          if (query.includes("WHERE (not_fully_idle = 1 OR status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY'))")) {
             return {
               all: () => [
                 {
@@ -743,6 +745,124 @@ describe("ContextTelemetryService (Compaction FSM, Subagents & Caching)", () => 
       expect(res.primaryChat?.tokens.usedTokens).toBe(150_000);
       expect(res.primaryChat?.tokens.ratioPct).toBe(50);
       expect(res.primaryChat?.tokens.pressureState).toBe("normal");
+    });
+  });
+
+  describe("Antigravity 2.42 summaries and step metadata", () => {
+    const summaryRow = (overrides: Record<string, unknown>) => ({
+      title: "",
+      agent_name: "",
+      status: "CASCADE_RUN_STATUS_IDLE",
+      not_fully_idle: 0,
+      killed: 0,
+      nesting_depth: 0,
+      parent_conversation_id: "",
+      workspace_uris: "[]",
+      last_modified_time: "2026-12-19T10:00:00Z",
+      ...overrides,
+    });
+
+    const serviceFor = (
+      rows: Array<Record<string, unknown>>,
+      onSummariesQuery?: (query: string) => void,
+      stepMetadata?: Uint8Array,
+    ) => {
+      const mockDb = {
+        prepare: (query: string) => {
+          if (query.includes("sqlite_master")) {
+            return { get: () => ({ name: "present" }) };
+          }
+          if (query.includes("FROM conversation_summaries")) {
+            onSummariesQuery?.(query);
+            return { all: () => rows };
+          }
+          if (query.includes("FROM steps") && stepMetadata) {
+            return { all: () => [{ metadata: stepMetadata }] };
+          }
+          return { get: () => undefined, all: () => [] };
+        },
+        pragma: () => {},
+        close: () => {},
+      };
+      return new ContextTelemetryService({
+        open: () => mockDb as any,
+        stat: () => ({ mtimeMs: 2420 }),
+      });
+    };
+
+    it("treats CASCADE_RUN_STATUS_BUSY as an active run for primary and concurrent chats", async () => {
+      let activeQuery = "";
+      const service = serviceFor(
+        [
+          summaryRow({ conversation_id: "busy-primary", title: "Busy Primary", status: "CASCADE_RUN_STATUS_BUSY" }),
+          summaryRow({ conversation_id: "busy-second", title: "Busy Second", status: "CASCADE_RUN_STATUS_BUSY" }),
+        ],
+        (query) => {
+          activeQuery = query;
+        },
+      );
+
+      const res = await service.getActiveChatTelemetry("app");
+
+      expect(activeQuery).toContain("'CASCADE_RUN_STATUS_BUSY'");
+      expect(res.primaryChat?.status).toBe("running");
+      expect(res.pollingIntervalMs).toBe(3000);
+      expect(res.concurrentChats[0].status).toBe("running");
+      expect(res.primaryChat?.isCompacting).toBe(false);
+    });
+
+    it("names subagents from agent_name when their title is empty", async () => {
+      let activeQuery = "";
+      const service = serviceFor(
+        [
+          summaryRow({ conversation_id: "root-a", title: "Root A", status: "CASCADE_RUN_STATUS_RUNNING" }),
+          summaryRow({ conversation_id: "root-b", title: "Root B", status: "CASCADE_RUN_STATUS_RUNNING" }),
+          summaryRow({ conversation_id: "child-a", agent_name: "flow-worker", nesting_depth: 1, parent_conversation_id: "root-a" }),
+          summaryRow({ conversation_id: "child-b", agent_name: "image-generator", nesting_depth: 1, parent_conversation_id: "root-b" }),
+        ],
+        (query) => {
+          activeQuery = query;
+        },
+      );
+
+      const res = await service.getActiveChatTelemetry("app");
+
+      expect(activeQuery).toContain("agent_name");
+      expect(res.primaryChat?.activeSubagents[0].agentName).toBe("flow-worker");
+      expect(res.concurrentChats[0].activeSubagents?.[0].agentName).toBe("image-generator");
+    });
+
+    it("resolves the 2.42 step model wire id (1525) to Gemini Hydrogen with its 512,000 ceiling", async () => {
+      const varint = (n: number) => {
+        const b: number[] = [];
+        let v = n;
+        while (v > 0x7f) {
+          b.push((v & 0x7f) | 0x80);
+          v = Math.floor(v / 128);
+        }
+        b.push(v);
+        return b;
+      };
+      const tokenAccounting = [0x10, ...varint(3_000), 0x28, ...varint(97_000)]; // Tag 2 fresh, Tag 5 cached
+      const stepMetadata = new Uint8Array([
+        0x4a, ...varint(tokenAccounting.length), ...tokenAccounting, // Field 9
+        0x58, ...varint(1525), // Field 11: MODEL_PLACEHOLDER_M525
+      ]);
+      const service = serviceFor(
+        [summaryRow({ conversation_id: "hydrogen-root", title: "Hydrogen", status: "CASCADE_RUN_STATUS_RUNNING" })],
+        undefined,
+        stepMetadata,
+      );
+
+      const res = await service.getActiveChatTelemetry("app");
+
+      expect(res.primaryChat?.model).toMatchObject({
+        displayName: "Gemini Hydrogen (High)",
+        maxTokens: 512_000,
+        isAuthoritative: true,
+      });
+      expect(res.primaryChat?.tokens.usedTokens).toBe(100_000);
+      expect(res.primaryChat?.tokens.ratioPct).toBe(19.5);
     });
   });
 });

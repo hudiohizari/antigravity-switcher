@@ -177,4 +177,65 @@ describe("modelCeilings.spec (Ceiling Alignment & Compaction Guard)", () => {
       expect(fallbackLow.isAuthoritative).toBe(true);
     });
   });
+
+  describe("Antigravity 2.42 models", () => {
+    it("resolves Hydrogen names and placeholders to the observed 512,000 ceiling", () => {
+      for (const [input, name] of [
+        ["gemini-4-hydrogen", "Gemini Hydrogen"],
+        ["gemini-4-hydrogen-control", "Gemini Hydrogen"],
+        ["gemini-4-hydrogen-tiered-high", "Gemini Hydrogen (High)"],
+        ["gemini-4-hydrogen-xhigh", "Gemini Hydrogen (XHigh)"],
+        ["MODEL_PLACEHOLDER_M525", "Gemini Hydrogen (High)"],
+        ["MODEL_PLACEHOLDER_M526", "Gemini Hydrogen (Medium)"],
+        ["MODEL_PLACEHOLDER_M527", "Gemini Hydrogen (Low)"],
+        ["MODEL_PLACEHOLDER_M528", "Gemini Hydrogen (XHigh)"],
+        ["MODEL_PLACEHOLDER_M530", "Gemini Hydrogen (High)"],
+        ["MODEL_PLACEHOLDER_M531", "Gemini Hydrogen (XHigh)"],
+        ["gemini-4-neon", "Gemini Neon"],
+        ["MODEL_PLACEHOLDER_M533", "Gemini Neon"],
+        ["MODEL_PLACEHOLDER_M536", "Gemini Neon"],
+      ] as const) {
+        expect(resolveModelContextWindow(input)).toMatchObject({
+          displayName: name,
+          maxTokens: 512_000,
+          isAuthoritative: true,
+        });
+      }
+    });
+
+    it("labels Helium without inventing a ceiling", () => {
+      for (const [input, name] of [
+        ["gemini-helium", "Gemini Helium"],
+        ["gemini-helium-high", "Gemini Helium (High)"],
+        ["MODEL_PLACEHOLDER_M556", "Gemini Helium (High)"],
+        ["MODEL_PLACEHOLDER_M557", "Gemini Helium (Medium)"],
+        ["MODEL_PLACEHOLDER_M558", "Gemini Helium (Low)"],
+        ["MODEL_PLACEHOLDER_M559", "Gemini Helium (XHigh)"],
+        ["MODEL_PLACEHOLDER_M561", "Gemini Helium (High)"],
+        ["MODEL_PLACEHOLDER_M562", "Gemini Helium (XHigh)"],
+      ] as const) {
+        expect(resolveModelContextWindow(input)).toMatchObject({
+          displayName: name,
+          maxTokens: 128_000,
+          isAuthoritative: false,
+        });
+      }
+    });
+
+    it("resolves other 2.42 placeholders the same way as their model ids", () => {
+      for (const [placeholder, modelId] of [
+        ["MODEL_PLACEHOLDER_M538", "claude-opus-5-5"],
+        ["MODEL_PLACEHOLDER_M539", "claude-sonnet-5-5"],
+        ["MODEL_PLACEHOLDER_M670", "gemini-4-carbon"],
+        ["MODEL_PLACEHOLDER_M322", "gemini-3.8-flash-tiered"],
+      ] as const) {
+        const byId = resolveModelContextWindow(modelId);
+        expect(resolveModelContextWindow(placeholder)).toEqual(byId);
+        expect(byId.id).not.toBe("unknown-model");
+      }
+      expect(resolveModelContextWindow("MODEL_PLACEHOLDER_M539").displayName).toBe(
+        "Claude 5.5 Sonnet",
+      );
+    });
+  });
 });

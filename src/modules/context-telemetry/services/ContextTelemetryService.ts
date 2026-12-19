@@ -99,6 +99,12 @@ export interface ContextTelemetryResponse {
   isStale?: boolean;
 }
 
+// CascadeRunStatus (2.42): UNSPECIFIED, IDLE, RUNNING, CANCELING, BUSY
+const ACTIVE_RUN_STATUSES = new Set([
+  "CASCADE_RUN_STATUS_RUNNING",
+  "CASCADE_RUN_STATUS_BUSY",
+]);
+
 interface CachedConversationTelemetry {
   mtimeMs: number;
   metrics: ParsedTokenMetrics;
@@ -429,9 +435,9 @@ export class ContextTelemetryService {
 
       const rows = summariesDb
         .prepare(
-          `SELECT conversation_id, title, status, not_fully_idle, killed, nesting_depth, parent_conversation_id, workspace_uris, last_modified_time
+          `SELECT conversation_id, title, agent_name, status, not_fully_idle, killed, nesting_depth, parent_conversation_id, workspace_uris, last_modified_time
            FROM conversation_summaries
-           WHERE (not_fully_idle = 1 OR status = 'CASCADE_RUN_STATUS_RUNNING')
+           WHERE (not_fully_idle = 1 OR status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY'))
              AND killed = 0
            ORDER BY last_modified_time DESC`,
         )
@@ -529,7 +535,7 @@ export class ContextTelemetryService {
           const childTokens = this.getTokensForConversation(childDbPath, childId);
           activeSubagents.push({
             conversationId: childId,
-            agentName: String(child.title || "Subagent"),
+            agentName: String(child.agent_name || child.title || "Subagent"),
             usedTokens: childTokens.metrics.usedTokens,
             status: String(child.status || "RUNNING"),
           });
@@ -550,15 +556,14 @@ export class ContextTelemetryService {
         }
       }
 
+      const primaryStatusRaw = String(primaryRow.status ?? "");
       const isRunning =
-        primaryRow.status === "CASCADE_RUN_STATUS_RUNNING" ||
+        ACTIVE_RUN_STATUSES.has(primaryStatusRaw) ||
         Boolean(primaryRow.not_fully_idle);
 
-      const primaryStatusRaw = String(primaryRow.status ?? "");
-      const primaryStatusLower = primaryStatusRaw.toLowerCase();
-      const isPrimaryCompacting =
-        primaryStatusLower.includes("compact") ||
-        primaryStatusRaw === "CASCADE_RUN_STATUS_COMPACTING";
+      const isPrimaryCompacting = primaryStatusRaw
+        .toLowerCase()
+        .includes("compact");
 
       const primaryChat: ActiveChatTelemetrySnapshot = {
         conversationId: primaryCascadeId,
@@ -601,15 +606,11 @@ export class ContextTelemetryService {
             : 0;
         const cPressure = calculatePressureState(cRatio);
 
-        const cIsRunning =
-          cRow.status === "CASCADE_RUN_STATUS_RUNNING" ||
-          Boolean(cRow.not_fully_idle);
-
         const cStatusRaw = String(cRow.status ?? "");
-        const cStatusLower = cStatusRaw.toLowerCase();
-        const cIsCompacting =
-          cStatusLower.includes("compact") ||
-          cStatusRaw === "CASCADE_RUN_STATUS_COMPACTING";
+        const cIsRunning =
+          ACTIVE_RUN_STATUSES.has(cStatusRaw) || Boolean(cRow.not_fully_idle);
+
+        const cIsCompacting = cStatusRaw.toLowerCase().includes("compact");
 
         const cRawUris = String(cRow.workspace_uris ?? "");
         let cWorkspaceUris: string[] = [];
@@ -632,7 +633,7 @@ export class ContextTelemetryService {
             const childTokens = this.getTokensForConversation(childDbPath, childId);
             cSubagents.push({
               conversationId: childId,
-              agentName: String(child.title || "Subagent"),
+              agentName: String(child.agent_name || child.title || "Subagent"),
               usedTokens: childTokens.metrics.usedTokens,
               status: String(child.status || "RUNNING"),
             });

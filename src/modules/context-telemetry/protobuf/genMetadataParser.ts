@@ -396,7 +396,7 @@ export function parseGenMetadataProtobuf(
  * Fallback parser for steps.metadata Protocol Buffer BLOBs (step_type = 15).
  * In step metadata:
  * - Field 9 (wireType = 2): TokenAccounting submessage (Tag 2: freshInput, Tag 3: completion, Tag 5: cached, Tag 10: output, etc.)
- * - Field 11 (wireType = 0): model enum wire id (e.g. 1026 -> MODEL_PLACEHOLDER_M26, 1318 -> MODEL_PLACEHOLDER_M318)
+ * - Field 11 (wireType = 0): model enum wire id (e.g. 1026 -> MODEL_PLACEHOLDER_M26, 1525 -> MODEL_PLACEHOLDER_M525)
  */
 export function parseStepMetadataProtobuf(
   buffer: Uint8Array | Buffer | null | undefined,
@@ -453,23 +453,19 @@ export function parseStepMetadataProtobuf(
         pos = afterVal;
 
         if (fieldNum === 11) {
-          if (val === 1026 || val === 26) {
-            result.modelEnumRaw = "MODEL_PLACEHOLDER_M26";
-          } else if (val === 1318 || val === 318) {
-            result.modelEnumRaw = "MODEL_PLACEHOLDER_M318";
-          } else if (
-            (val >= 1400 && val <= 1403) ||
-            (val >= 400 && val <= 403)
-          ) {
-            result.modelEnumRaw = `MODEL_PLACEHOLDER_M${val >= 1000 ? val - 1000 : val}`;
-          } else if (val >= 1408 && val <= 1421) {
+          // The Model enum numbers every MODEL_PLACEHOLDER_M<N> as 1000 + N (e.g. 1525 -> M525).
+          if (val >= 1000) {
             result.modelEnumRaw = `MODEL_PLACEHOLDER_M${val - 1000}`;
-          } else if (val >= 408 && val <= 421) {
+          } else if (
+            val === 26 ||
+            val === 29 ||
+            val === 34 ||
+            val === 318 ||
+            (val >= 400 && val <= 403) ||
+            (val >= 408 && val <= 421)
+          ) {
+            // Legacy un-offset wire ids
             result.modelEnumRaw = `MODEL_PLACEHOLDER_M${val}`;
-          } else if (val === 29) {
-            result.modelEnumRaw = "MODEL_PLACEHOLDER_M29";
-          } else if (val === 34) {
-            result.modelEnumRaw = "MODEL_PLACEHOLDER_M34";
           }
         }
       } else if (wireType === 1) {

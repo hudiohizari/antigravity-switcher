@@ -313,6 +313,24 @@ describe("genMetadataParser (Pure Protobuf Decoding)", () => {
     ).toBe("MODEL_PLACEHOLDER_M403");
   });
 
+  it("maps Antigravity 2.42 step model wire ids (1000 + N) to MODEL_PLACEHOLDER_M<N>", () => {
+    const stepEnum = (wire: number) =>
+      parseStepMetadataProtobuf(new Uint8Array(encodeVarintField(11, wire)))
+        .modelEnumRaw;
+
+    // Observed in real 2.42 steps alongside the same gen_metadata model_enum
+    for (const n of [525, 526, 528, 530, 533]) {
+      expect(stepEnum(1000 + n)).toBe(`MODEL_PLACEHOLDER_M${n}`);
+    }
+    // Helium, Claude 5.5, Carbon and previously unmapped legacy offsets
+    expect(stepEnum(1556)).toBe("MODEL_PLACEHOLDER_M556");
+    expect(stepEnum(1538)).toBe("MODEL_PLACEHOLDER_M538");
+    expect(stepEnum(1670)).toBe("MODEL_PLACEHOLDER_M670");
+    expect(stepEnum(1029)).toBe("MODEL_PLACEHOLDER_M29");
+    // Un-offset values outside the legacy set stay unmapped
+    expect(stepEnum(525)).toBeUndefined();
+  });
+
   it("extracts maxContextTokens from Field 1 -> Field 9 (ChatStartMetadata) -> Field 10 (ContextWindowMetadata) -> Field 4", () => {
     // Field 10 (ContextWindowMetadata): Tag 4: max_context_tokens = 1_000_000
     const contextWindowBytes = encodeVarintField(4, 1_000_000);
