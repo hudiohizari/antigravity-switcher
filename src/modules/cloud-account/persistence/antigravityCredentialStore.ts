@@ -1,10 +1,29 @@
 import { Entry } from "@napi-rs/keyring";
 import { execFileSync, spawnSync } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { z } from "zod";
 import { logger } from "@/shared/logging/logger";
 import type { CredentialStoreTokenInput } from "@/shared/auth/credentialStoreToken";
 import { writeAgyCliToken } from "./agyCliTokenStore";
 import { writeGoogleOAuthCredentials } from "./googleOAuthCredentialStore";
+
+const CREDENTIAL_SERVICE = "gemini";
+const LEGACY_SESSION_ACCOUNT = "antigravity";
+// Antigravity 2.40+ saves an in-app sign-in to this second slot and drops a marker
+// file beside its data dir. While the marker exists it reads only this slot and
+// ignores the legacy one, so a switch that leaves both behind keeps the old account.
+const UNIFIED_SESSION_ACCOUNT = "antigravity-unified";
+const KEYCHAIN_ITEM_NOT_FOUND_STATUS = 44;
+
+type SessionAccount =
+  | typeof LEGACY_SESSION_ACCOUNT
+  | typeof UNIFIED_SESSION_ACCOUNT;
+
+function getUnifiedSessionMarkerPath(): string {
+  return path.join(os.homedir(), ".gemini", "antigravity-unified-session");
+}
 
 export interface CredentialStoreToken {
   accessToken?: string;
@@ -160,6 +179,14 @@ function classifyCredentialStoreReadError(
   return new CredentialStoreReadError("unavailable");
 }
 
+function getNativeKeyringEntry(account: SessionAccount): Entry {
+  return Entry.withTarget(
+    `${CREDENTIAL_SERVICE}:${account}`,
+    CREDENTIAL_SERVICE,
+    account,
+  );
+}
+
 function readViaNativeKeyring(): Uint8Array | null {
   const entry = Entry.withTarget("gemini:antigravity", "gemini", "antigravity");
   const secret = entry.getSecret();
@@ -310,14 +337,22 @@ function isSecretToolAvailable(): boolean {
 }
 
 function writeViaNativeKeyring(payload: string): void {
-  const entry = Entry.withTarget("gemini:antigravity", "gemini", "antigravity");
-  entry.setSecret(Buffer.from(payload, "utf-8"));
+  getNativeKeyringEntry(LEGACY_SESSION_ACCOUNT).setSecret(
+    Buffer.from(payload, "utf-8"),
+  );
 }
 
 function writeViaSecretTool(payload: string): void {
   const storeResult = spawnSync(
     "secret-tool",
-    ["store", "--label=gemini", "service", "gemini", "username", "antigravity"],
+    [
+      "store",
+      `--label=${CREDENTIAL_SERVICE}`,
+      "service",
+      CREDENTIAL_SERVICE,
+      "username",
+      LEGACY_SESSION_ACCOUNT,
+    ],
     { input: payload, encoding: "utf-8", timeout: 10000 },
   );
   if (!storeResult.error && storeResult.status === 0) {
@@ -346,6 +381,7 @@ export function writeAntigravityCredentialStoreToken(
   logger.info("Writing Antigravity token to system credential store");
 
   writeToSystemCredentialStore(payload);
+  clearUnifiedSession();
 
   // The CLI keeps the same payload in a file rather than the credential store,
   // so it has to be updated here or it stays on the previous account.
@@ -363,12 +399,72 @@ export function writeAntigravityCredentialStoreToken(
   }
 }
 
+/**
+ * Hands Antigravity back to the legacy slot just written. The marker goes first
+ * and must go: without it Antigravity reads the legacy slot even when the stale
+ * unified item survives, which is only removed so no other account lingers there.
+ */
+function clearUnifiedSession(): void {
+  fs.rmSync(getUnifiedSessionMarkerPath(), { force: true });
+
+  try {
+    deleteFromSystemCredentialStore(UNIFIED_SESSION_ACCOUNT);
+  } catch (error) {
+    logger.warn("Failed to remove the stale unified Antigravity session", error);
+  }
+}
+
+function deleteFromSystemCredentialStore(account: SessionAccount): void {
+  if (process.platform === "darwin") {
+    const result = spawnSync(
+      "security",
+      ["delete-generic-password", "-s", CREDENTIAL_SERVICE, "-a", account],
+      { stdio: "ignore", timeout: 5000, killSignal: "SIGKILL" },
+    );
+    if (
+      result.error ||
+      (result.status !== 0 && result.status !== KEYCHAIN_ITEM_NOT_FOUND_STATUS)
+    ) {
+      throw (
+        result.error ??
+        new Error(`security delete-generic-password exited ${result.status}`)
+      );
+    }
+    return;
+  }
+
+  if (process.platform === "linux" && isSecretToolAvailable()) {
+    const result = spawnSync(
+      "secret-tool",
+      ["clear", "service", CREDENTIAL_SERVICE, "username", account],
+      { stdio: "ignore", timeout: 10000 },
+    );
+    if (!result.error && result.status === 0) {
+      return;
+    }
+  }
+
+  try {
+    getNativeKeyringEntry(account).deleteCredential();
+  } catch (error) {
+    if (!/no matching entry/i.test(String(error))) {
+      throw error;
+    }
+  }
+}
+
 function credentialStoreItemExists(): boolean {
   // `find-generic-password` reads only the item's attributes, not its secret, so it does not prompt
   // even when the ACL is restrictive. Exit status 0 means the item is present.
   const result = spawnSync(
     "security",
-    ["find-generic-password", "-s", "gemini", "-a", "antigravity"],
+    [
+      "find-generic-password",
+      "-s",
+      CREDENTIAL_SERVICE,
+      "-a",
+      LEGACY_SESSION_ACCOUNT,
+    ],
     { stdio: "ignore" },
   );
   return result?.status === 0;
@@ -382,28 +478,17 @@ function writeToSystemCredentialStore(payload: string): void {
     // each account switch pops a password prompt. Only pass `-A` when the item does not exist yet;
     // afterwards update the stored value without touching the ACL, which does not prompt.
     const alreadyExists = credentialStoreItemExists();
-    const args = alreadyExists
-      ? [
-          "add-generic-password",
-          "-s",
-          "gemini",
-          "-a",
-          "antigravity",
-          "-U",
-          "-w",
-          value,
-        ]
-      : [
-          "add-generic-password",
-          "-s",
-          "gemini",
-          "-a",
-          "antigravity",
-          "-A",
-          "-U",
-          "-w",
-          value,
-        ];
+    const args = [
+      "add-generic-password",
+      "-s",
+      CREDENTIAL_SERVICE,
+      "-a",
+      LEGACY_SESSION_ACCOUNT,
+      ...(alreadyExists ? [] : ["-A"]),
+      "-U",
+      "-w",
+      value,
+    ];
     execFileSync("security", args, {
       stdio: "ignore",
     });

@@ -125,10 +125,16 @@ beforeEach(async () => {
   keyringMock.setSecret.mockReset();
   keyringMock.withTarget.mockReset();
   agyCliMock.writeAgyCliToken.mockReset();
-  keyringMock.withTarget.mockReturnValue({
-    deleteCredential: keyringMock.deleteCredential,
-    setSecret: keyringMock.setSecret,
-  });
+  // The stale unified-session slot is cleared after every write; give it its own
+  // entry so `deleteCredential` here only ever means deleting the slot being written.
+  keyringMock.withTarget.mockImplementation((target: string) =>
+    target === "gemini:antigravity-unified"
+      ? { deleteCredential: vi.fn() }
+      : {
+          deleteCredential: keyringMock.deleteCredential,
+          setSecret: keyringMock.setSecret,
+        },
+  );
 
   await initializeMasterKey({
     encryptedSamples: [
