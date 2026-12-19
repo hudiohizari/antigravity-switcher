@@ -13,6 +13,7 @@ import { cloudAccountEvents } from "./cloud-account-events";
 import { logger } from "@/shared/logging/logger";
 import type { AntigravityAppTarget } from "@/shared/platform/antigravityAppTarget";
 import { isWeeklyQuotaBucket } from "@/modules/cloud-account/utils/quota-groups";
+import { isImageModelId } from "@/modules/cloud-account/utils/image-quota-exhaustion";
 import {
   isRateLimitError,
   extractErrorMessage,
@@ -21,20 +22,39 @@ import { detectActiveTurn } from "@/modules/chat-resume/activeTurnDetector";
 import { chatResumeEvents } from "@/modules/chat-resume/telemetry";
 
 const ARGON_PLACEHOLDER_PATTERN = /^model_placeholder_m4(?:0[89]|1\d|2[01])$/;
-const CLAUDE_PLACEHOLDER_PATTERN = /^model_placeholder_m40[0-3]$/;
+// M400-M403 up to Antigravity 2.39; Opus 5.5 is M538 and Sonnet 5.5 M539 on 2.42.
+const CLAUDE_PLACEHOLDER_PATTERN = /^model_placeholder_m(?:40[0-3]|53[89])$/;
+const GEMINI_FAMILY_PATTERN = /^gemini-(?:4-)?(argon|hydrogen|helium|carbon|neon)(?:-|$)/;
+// Antigravity 2.42's placeholders for the Gemini 4 families, from GetAvailableModels.
+const GEMINI_FAMILY_PLACEHOLDER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/^model_placeholder_m(?:52[5-9]|53[01]|578)$/, "hydrogen"],
+  [/^model_placeholder_m(?:55[6-9]|56[0-2])$/, "helium"],
+  [/^model_placeholder_m53[36]$/, "neon"],
+  [/^model_placeholder_m670$/, "carbon"],
+];
+
+function resolveGeminiFamily(normalized: string): string | null {
+  const family =
+    GEMINI_FAMILY_PATTERN.exec(normalized)?.[1] ??
+    GEMINI_FAMILY_PLACEHOLDER_PATTERNS.find(([pattern]) =>
+      pattern.test(normalized),
+    )?.[1] ??
+    (ARGON_PLACEHOLDER_PATTERN.test(normalized) ? "argon" : null);
+  if (!family) return null;
+  return family === "helium" ? "gemini-helium" : `gemini-4-${family}`;
+}
 
 export function resolveQuotaGroupId(modelId: string): string {
   const normalized = modelId.replace(/^models\//i, "").toLowerCase();
-  if (normalized.includes("image")) {
+  if (isImageModelId(normalized)) {
+    if (normalized.includes("nano-banana")) return "gemini-nano-banana";
     return normalized.includes("flash")
       ? "gemini-3.1-flash-image"
       : "gemini-3-pro-image";
   }
-  if (
-    ARGON_PLACEHOLDER_PATTERN.test(normalized) ||
-    normalized.startsWith("gemini-4-argon")
-  ) {
-    return "gemini-4-argon";
+  const geminiFamily = resolveGeminiFamily(normalized);
+  if (geminiFamily) {
+    return geminiFamily;
   }
   if (normalized === "model_placeholder_m318" || normalized.includes("flash")) {
     return "gemini-3-flash";
@@ -53,11 +73,6 @@ export function resolveQuotaGroupId(modelId: string): string {
     return "claude";
   }
   return normalized;
-}
-
-/** Image generation has its own limit, so it never counts toward chat depletion. */
-export function isImageModelId(modelId: string): boolean {
-  return resolveQuotaGroupId(modelId).includes("image");
 }
 
 interface AccountSelectionScore {

@@ -165,6 +165,25 @@ describe("Chat Resume Detection & Turn Draining", () => {
       );
     });
 
+    it("groups Antigravity 2.42's Gemini 4 families by name and placeholder", () => {
+      expect(resolveQuotaGroupId("gemini-4-hydrogen")).toBe("gemini-4-hydrogen");
+      expect(resolveQuotaGroupId("gemini-4-hydrogen-tiered-high")).toBe(
+        "gemini-4-hydrogen",
+      );
+      expect(resolveQuotaGroupId("MODEL_PLACEHOLDER_M525")).toBe(
+        "gemini-4-hydrogen",
+      );
+      expect(resolveQuotaGroupId("gemini-helium-xhigh")).toBe("gemini-helium");
+      expect(resolveQuotaGroupId("MODEL_PLACEHOLDER_M561")).toBe("gemini-helium");
+      expect(resolveQuotaGroupId("gemini-4-neon-low")).toBe("gemini-4-neon");
+      expect(resolveQuotaGroupId("MODEL_PLACEHOLDER_M670")).toBe("gemini-4-carbon");
+      expect(resolveQuotaGroupId("MODEL_PLACEHOLDER_M538")).toBe("claude");
+      expect(resolveQuotaGroupId("MODEL_PLACEHOLDER_M539")).toBe("claude");
+      expect(resolveQuotaGroupId("gemini-nano-banana-3")).toBe(
+        "gemini-nano-banana",
+      );
+    });
+
     it("scopes account depletion check to activeModel when provided", () => {
       const account: CloudAccount = {
         id: "acc-1",

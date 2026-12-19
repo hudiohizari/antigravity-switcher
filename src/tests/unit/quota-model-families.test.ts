@@ -124,6 +124,26 @@ describe("quota model families", () => {
     });
   });
 
+  it("groups Antigravity 2.42's Gemini 4 families under their Antigravity names", () => {
+    expect(
+      aggregateQuotaModelFamilies({
+        "gemini-4-hydrogen-high": quota(80, "2026-12-19T12:00:00.000Z"),
+        "gemini-4-hydrogen-tiered-high": quota(60, "2026-12-19T11:00:00.000Z"),
+        "gemini-helium-low": quota(70, "2026-12-19T10:00:00.000Z"),
+      }),
+    ).toMatchObject({
+      "gemini-4-hydrogen": { percentage: 60, display_name: "Gemini Hydrogen" },
+      "gemini-helium": { percentage: 70, display_name: "Gemini Helium" },
+    });
+    expect(getQuotaModelFamilyId("gemini-4-carbon-high")).toBe("gemini-4-carbon");
+    expect(getQuotaModelFamilyId("gemini-4-neon-xhigh")).toBe("gemini-4-neon");
+  });
+
+  it("files 2.42's gemini-3.5-flash-lite under Flash Lite and nano banana as an image family", () => {
+    expect(getQuotaModelFamilyId("gemini-3.5-flash-lite")).toBe("gemini-flash-lite");
+    expect(getQuotaModelFamilyId("gemini-nano-banana-3")).toBe("gemini-nano-banana");
+  });
+
   it("routes gemini-3.8-flash variants to gemini-3.8-flash family", () => {
     expect(getQuotaModelFamilyId("gemini-3.8-flash-high")).toBe(
       "gemini-3.8-flash",

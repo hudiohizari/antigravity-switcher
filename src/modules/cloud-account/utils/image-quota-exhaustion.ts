@@ -54,8 +54,17 @@ const HTTP_429 = /\b429\b|RESOURCE_?EXHAUSTED/i;
 const QUOTA_WORDING = /quota|exhausted your capacity/i;
 const SHORT_THROTTLE = /RATE_?LIMIT_?EXCEEDED/i;
 
-/** Used when an error names no model; the only image model seen in Antigravity so far. */
-const DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image";
+/**
+ * Used when an error names no model. Antigravity 2.39+ generates images with
+ * gemini-nano-banana-3 first; older builds used gemini-3.1-flash-image.
+ */
+const DEFAULT_IMAGE_MODEL = "gemini-nano-banana-3";
+const IMAGE_MODEL_PATTERN = /image|nano-banana/i;
+
+/** Image generation has its own limit; the nano-banana ids say nothing about images. */
+export function isImageModelId(modelId: string): boolean {
+  return IMAGE_MODEL_PATTERN.test(modelId);
+}
 /** Used when the error gives no readable reset time. */
 const FALLBACK_RESET_MS = 60 * 60 * 1000;
 /** Google's longest window is weekly; anything later is garbage. */
@@ -105,7 +114,7 @@ function parseTextQuotaError(
 
   const named = /\bgemini-[\w.-]*\w/i.exec(error)?.[0];
   const model = normalizeQuotaModelId(named ?? DEFAULT_IMAGE_MODEL);
-  if (!model.includes("image")) return null;
+  if (!isImageModelId(model)) return null;
   return {
     model,
     resetAtMs: resolveResetAtMs(occurredAtMs, null, parseMessageDelayMs(error)),
@@ -126,7 +135,7 @@ function parseStructuredQuotaError(
 
     const { metadata } = info.data;
     const model = normalizeQuotaModelId(metadata.model);
-    if (!model.includes("image")) return null;
+    if (!isImageModelId(model)) return null;
     return {
       model,
       resetAtMs: resolveResetAtMs(

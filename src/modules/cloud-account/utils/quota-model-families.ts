@@ -2,6 +2,10 @@ import type { CloudQuotaModelInfo } from "@/modules/cloud-account/types";
 import { parseClaudeModel } from "@/modules/cloud-account/utils/model-display";
 
 const FAMILY_DISPLAY_NAMES: Record<string, string> = {
+  "gemini-4-hydrogen": "Gemini Hydrogen",
+  "gemini-helium": "Gemini Helium",
+  "gemini-4-carbon": "Gemini Carbon",
+  "gemini-4-neon": "Gemini Neon",
   "gemini-4-argon": "Gemini 4 Argon",
   "gemini-3.1-pro": "Gemini 3.1 Pro",
   "gemini-3.8-flash": "Gemini 3.8 Flash",
@@ -9,6 +13,7 @@ const FAMILY_DISPLAY_NAMES: Record<string, string> = {
   "gemini-flash-lite": "Gemini Flash Lite",
   "gemini-pro-image": "Gemini Pro Image",
   "gemini-flash-image": "Gemini Flash Image",
+  "gemini-nano-banana": "Gemini Nano Banana",
   "gpt-oss-120b": "GPT OSS 120B",
 };
 
@@ -32,6 +37,10 @@ function normalizeModelId(modelId: string): string {
 export function getQuotaModelFamilyId(modelId: string): string {
   const normalized = normalizeModelId(modelId);
 
+  if (normalized.startsWith("gemini-nano-banana")) {
+    return "gemini-nano-banana";
+  }
+
   if (normalized.includes("image")) {
     if (normalized.startsWith("gemini-") && normalized.includes("flash")) {
       return "gemini-flash-image";
@@ -42,6 +51,7 @@ export function getQuotaModelFamilyId(modelId: string): string {
   }
 
   if (
+    normalized === "gemini-3.5-flash-lite" ||
     normalized === "gemini-3.1-flash-lite" ||
     normalized === "gemini-2.5-flash-lite" ||
     normalized === "gemini-2.5-flash" ||
@@ -50,8 +60,10 @@ export function getQuotaModelFamilyId(modelId: string): string {
     return "gemini-flash-lite";
   }
 
-  if (normalized.startsWith("gemini-4-argon")) {
-    return "gemini-4-argon";
+  const gemini4Family =
+    /^gemini-(?:4-)?(argon|hydrogen|helium|carbon|neon)(?:-|$)/.exec(normalized)?.[1];
+  if (gemini4Family) {
+    return gemini4Family === "helium" ? "gemini-helium" : `gemini-4-${gemini4Family}`;
   }
 
   if (

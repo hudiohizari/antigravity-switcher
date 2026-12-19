@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findUnrecognizedImageQuotaError,
   parseImageQuotaExhaustion,
+  isImageModelId,
 } from "@/modules/cloud-account/utils/image-quota-exhaustion";
 import { createRandom } from "../helpers/random";
 
@@ -81,7 +82,7 @@ describe("image quota parser under random input", () => {
       const event = parseImageQuotaExhaustion(line);
       findUnrecognizedImageQuotaError(line);
       if (!event) continue;
-      expect(event.model).toContain("image");
+      expect(isImageModelId(event.model)).toBe(true);
       expect(Number.isFinite(event.occurredAtMs)).toBe(true);
       expect(Number.isFinite(event.resetAtMs)).toBe(true);
       expect(event.resetAtMs).toBeLessThanOrEqual(

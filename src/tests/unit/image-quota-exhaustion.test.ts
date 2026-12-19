@@ -86,10 +86,26 @@ describe("parseImageQuotaExhaustion", () => {
     ["45h49m45s", "2026-12-05T05:11:10Z"],
     ["8m28s", "2026-12-03T07:29:53Z"],
     ["35s", "2026-12-03T07:22:00Z"],
-  ])("parses Antigravity 2.37's flat 429 (%s)", (delay, resetAt) => {
+  ])("charges Antigravity 2.37+'s unnamed flat 429 to its image model (%s)", (delay, resetAt) => {
     expect(parseImageQuotaExhaustion(flatStep(flatQuotaError(delay)))).toEqual({
-      model: "gemini-3.1-flash-image",
+      model: "gemini-nano-banana-3",
       resetAtMs: Date.parse(resetAt),
+      occurredAtMs: Date.parse("2026-12-03T07:21:25Z"),
+    });
+  });
+
+  it("parses a 429 that names Antigravity 2.39+'s gemini-nano-banana-3", () => {
+    const message =
+      "Resource has been exhausted (e.g. check quota) for model gemini-nano-banana-3. Your quota will reset after 1h.";
+    expect(
+      parseImageQuotaExhaustion(
+        flatStep(
+          `image generation quota exceeded, try again later: transport error (ResourceExhausted, HTTP 429): ${message}`,
+        ),
+      ),
+    ).toEqual({
+      model: "gemini-nano-banana-3",
+      resetAtMs: Date.parse("2026-12-03T08:21:25Z"),
       occurredAtMs: Date.parse("2026-12-03T07:21:25Z"),
     });
   });
