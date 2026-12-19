@@ -119,6 +119,26 @@ export function parsePortFromLog(content: string): number | null {
   return parseUpstreamFromLog(content)?.port ?? null;
 }
 
+const LOG_TAIL_BYTES = 65536;
+
+/** The last 64 KB of a log, where the newest port announcement is. Null when it is missing. */
+export function readLogTailSync(logPath: string): string | null {
+  if (!fs.existsSync(logPath)) {
+    return null;
+  }
+  const size = fs.statSync(logPath).size;
+  if (size <= LOG_TAIL_BYTES) {
+    return fs.readFileSync(logPath, "utf-8");
+  }
+  const buffer = Buffer.alloc(LOG_TAIL_BYTES);
+  const fd = fs.openSync(logPath, "r");
+  try {
+    fs.readSync(fd, buffer, 0, LOG_TAIL_BYTES, size - LOG_TAIL_BYTES);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return buffer.toString("utf-8");
+}
 
 export class PortDiscoveryService extends EventEmitter {
   public static readonly STALE_PORT_MIN_QUIET_MS = 5000;
@@ -238,24 +258,8 @@ export class PortDiscoveryService extends EventEmitter {
 
   public readPortFromLogSync(): number | null {
     try {
-      if (!fs.existsSync(this.logPath)) {
-        return null;
-      }
-      const stats = fs.statSync(this.logPath);
-      let content: string;
-      if (stats.size > 65536) {
-        const buffer = Buffer.alloc(65536);
-        const fd = fs.openSync(this.logPath, "r");
-        try {
-          fs.readSync(fd, buffer, 0, 65536, stats.size - 65536);
-          content = buffer.toString("utf-8");
-        } finally {
-          fs.closeSync(fd);
-        }
-      } else {
-        content = fs.readFileSync(this.logPath, "utf-8");
-      }
-      return parsePortFromLog(content);
+      const content = readLogTailSync(this.logPath);
+      return content === null ? null : parsePortFromLog(content);
     } catch {
       return null;
     }

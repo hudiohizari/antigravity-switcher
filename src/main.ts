@@ -28,6 +28,7 @@ import { cloudAccountEvents } from "@/modules/cloud-account/services/cloud-accou
 import { chatResumeEvents } from "@/modules/chat-resume/telemetry";
 import { chatResumeDispatcher } from "@/modules/chat-resume/ChatResumeDispatcher";
 import { RelayController } from "@/modules/relay/relay-controller";
+import { startAntigravityUpdateTracker } from "@/modules/antigravity-runtime/update-tracker/antigravityUpdateTracker";
 
 // Static Imports to fix Bundle Resolution Errors
 import { AuthServer } from "@/modules/cloud-account/ipc/authServer";
@@ -887,6 +888,7 @@ app
     }
   })
   .then(async () => {
+    startAntigravityUpdateTracker();
     logger.info("Step: Startup Complete");
     if (globalMainWindow) {
       initTray(globalMainWindow, requestTrayShutdown);

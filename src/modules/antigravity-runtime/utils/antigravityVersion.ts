@@ -69,8 +69,16 @@ function parseVersionString(version: string | null): string {
   return trimmed;
 }
 
-export function getAntigravityVersion(target?: AntigravityAppTarget | null): AntigravityVersion {
+export function getAntigravityVersion(
+  target?: AntigravityAppTarget | null,
+  options?: { refresh?: boolean },
+): AntigravityVersion {
   const resolvedTarget = resolveAntigravityAppTarget(target);
+  // Antigravity updates itself while the switcher keeps running; refresh re-reads it.
+  if (options?.refresh) {
+    cachedVersions.delete(resolvedTarget);
+    cachedErrors.delete(resolvedTarget);
+  }
   const cachedVersion = cachedVersions.get(resolvedTarget);
   if (cachedVersion) {
     return cachedVersion;
