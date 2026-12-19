@@ -187,16 +187,15 @@ function getNativeKeyringEntry(account: SessionAccount): Entry {
   );
 }
 
-function readViaNativeKeyring(): Uint8Array | null {
-  const entry = Entry.withTarget("gemini:antigravity", "gemini", "antigravity");
-  const secret = entry.getSecret();
+function readViaNativeKeyring(account: SessionAccount): Uint8Array | null {
+  const secret = getNativeKeyringEntry(account).getSecret();
   return secret ? Uint8Array.from(secret) : null;
 }
 
-function readViaSecurityTool(): Uint8Array | null {
+function readViaSecurityTool(account: SessionAccount): Uint8Array | null {
   const lookupResult = spawnSync(
     "/usr/bin/security",
-    ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+    ["find-generic-password", "-s", CREDENTIAL_SERVICE, "-a", account, "-w"],
     {
       encoding: "utf-8",
       shell: false,
@@ -219,7 +218,7 @@ function readViaSecurityTool(): Uint8Array | null {
     return payload ? Buffer.from(payload, "utf-8") : null;
   }
 
-  if (lookupResult.status === 44) {
+  if (lookupResult.status === KEYCHAIN_ITEM_NOT_FOUND_STATUS) {
     return null;
   }
 
@@ -240,10 +239,10 @@ function readViaSecurityTool(): Uint8Array | null {
   throw new CredentialStoreReadError("unavailable");
 }
 
-function readViaSecretTool(): Uint8Array | null {
+function readViaSecretTool(account: SessionAccount): Uint8Array | null {
   const lookupResult = spawnSync(
     "secret-tool",
-    ["lookup", "service", "gemini", "username", "antigravity"],
+    ["lookup", "service", CREDENTIAL_SERVICE, "username", account],
     {
       encoding: "utf-8",
       timeout: 10_000,
@@ -270,10 +269,26 @@ function readViaSecretTool(): Uint8Array | null {
   return payload ? Buffer.from(payload, "utf-8") : null;
 }
 
+/**
+ * Reads the session Antigravity itself will load: the unified slot while its
+ * marker file exists, otherwise the legacy slot.
+ */
 export function readAntigravityCredentialStoreToken(): CredentialStoreToken | null {
+  if (fs.existsSync(getUnifiedSessionMarkerPath())) {
+    const unifiedToken = readCredentialStoreAccount(UNIFIED_SESSION_ACCOUNT);
+    if (unifiedToken) {
+      return unifiedToken;
+    }
+  }
+  return readCredentialStoreAccount(LEGACY_SESSION_ACCOUNT);
+}
+
+function readCredentialStoreAccount(
+  account: SessionAccount,
+): CredentialStoreToken | null {
   if (process.platform === "darwin") {
     try {
-      const secret = readViaSecurityTool();
+      const secret = readViaSecurityTool(account);
       if (secret) {
         return parseCredentialStorePayload(decodeCredentialStoreText(secret));
       }
@@ -286,7 +301,7 @@ export function readAntigravityCredentialStoreToken(): CredentialStoreToken | nu
     }
 
     try {
-      const secret = readViaNativeKeyring();
+      const secret = readViaNativeKeyring(account);
       return secret
         ? parseCredentialStorePayload(decodeCredentialStoreText(secret))
         : null;
@@ -297,7 +312,7 @@ export function readAntigravityCredentialStoreToken(): CredentialStoreToken | nu
 
   if (process.platform === "linux") {
     try {
-      const secret = readViaSecretTool();
+      const secret = readViaSecretTool(account);
       if (secret) {
         return parseCredentialStorePayload(decodeCredentialStoreText(secret));
       }
@@ -309,7 +324,7 @@ export function readAntigravityCredentialStoreToken(): CredentialStoreToken | nu
     }
 
     try {
-      const secret = readViaNativeKeyring();
+      const secret = readViaNativeKeyring(account);
       return secret
         ? parseCredentialStorePayload(decodeCredentialStoreText(secret))
         : null;
@@ -319,7 +334,7 @@ export function readAntigravityCredentialStoreToken(): CredentialStoreToken | nu
   }
 
   try {
-    const secret = readViaNativeKeyring();
+    const secret = readViaNativeKeyring(account);
     return secret
       ? parseCredentialStorePayload(decodeCredentialStoreText(secret))
       : null;

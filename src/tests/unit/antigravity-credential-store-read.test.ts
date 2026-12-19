@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -28,6 +31,30 @@ vi.mock("child_process", async (importOriginal) => {
 });
 
 const originalPlatform = process.platform;
+const originalHome = process.env.HOME;
+let homeDirectory: string;
+
+function createUnifiedSessionMarker(): void {
+  const markerPath = path.join(
+    homeDirectory,
+    ".gemini",
+    "antigravity-unified-session",
+  );
+  fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+  fs.writeFileSync(markerPath, "");
+}
+
+function keyringBytes(payload: object): number[] {
+  return Array.from(Buffer.from(JSON.stringify(payload), "utf-8"));
+}
+
+function mockKeyringByAccount(secrets: Record<string, number[] | null>): void {
+  mocks.withTarget.mockImplementation(
+    (_target: string, _service: string, account: string) => ({
+      getSecret: () => secrets[account] ?? null,
+    }),
+  );
+}
 
 function setPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, "platform", {
@@ -45,11 +72,15 @@ describe("readAntigravityCredentialStoreToken", () => {
     mocks.withTarget.mockReturnValue({
       getSecret: mocks.getSecret,
     });
+    homeDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "credential-read-"));
+    process.env.HOME = homeDirectory;
     setPlatform("win32");
   });
 
   afterEach(() => {
     setPlatform(originalPlatform);
+    process.env.HOME = originalHome;
+    fs.rmSync(homeDirectory, { recursive: true, force: true });
   });
 
   it("parses the nested credential payload from native keyring bytes", async () => {
@@ -416,5 +447,51 @@ describe("readAntigravityCredentialStoreToken", () => {
       refreshToken: "refresh-macos-fallback",
     });
     expect(mocks.getSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the unified slot Antigravity is pinned to after an in-app sign-in", async () => {
+    createUnifiedSessionMarker();
+    mockKeyringByAccount({
+      antigravity: keyringBytes({ token: { refresh_token: "refresh-legacy" } }),
+      "antigravity-unified": keyringBytes({
+        token: { refresh_token: "refresh-unified" },
+        unified: true,
+        id_token_email: "signed-in@example.com",
+      }),
+    });
+    const { readAntigravityCredentialStoreToken } =
+      await import("@/modules/cloud-account/persistence/antigravityCredentialStore");
+
+    expect(readAntigravityCredentialStoreToken()).toEqual({
+      refreshToken: "refresh-unified",
+    });
+  });
+
+  it("falls back to the legacy slot when the pinned unified slot is empty", async () => {
+    createUnifiedSessionMarker();
+    mockKeyringByAccount({
+      antigravity: keyringBytes({ token: { refresh_token: "refresh-legacy" } }),
+    });
+    const { readAntigravityCredentialStoreToken } =
+      await import("@/modules/cloud-account/persistence/antigravityCredentialStore");
+
+    expect(readAntigravityCredentialStoreToken()).toEqual({
+      refreshToken: "refresh-legacy",
+    });
+  });
+
+  it("ignores a stale unified slot that Antigravity is no longer pinned to", async () => {
+    mockKeyringByAccount({
+      antigravity: keyringBytes({ token: { refresh_token: "refresh-legacy" } }),
+      "antigravity-unified": keyringBytes({
+        token: { refresh_token: "refresh-unified" },
+      }),
+    });
+    const { readAntigravityCredentialStoreToken } =
+      await import("@/modules/cloud-account/persistence/antigravityCredentialStore");
+
+    expect(readAntigravityCredentialStoreToken()).toEqual({
+      refreshToken: "refresh-legacy",
+    });
   });
 });
