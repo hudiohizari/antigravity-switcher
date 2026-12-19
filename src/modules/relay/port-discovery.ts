@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
+import net from "node:net";
 import path from "node:path";
-import tls from "node:tls";
 import {
   resolveAntigravityAppTarget,
   type AntigravityAppTarget,
@@ -20,7 +20,16 @@ export type ReadinessProbeFn = (
   intervalMs?: number,
 ) => Promise<boolean>;
 
-export async function defaultTlsReadinessProbe(
+export type UpstreamScheme = "http" | "https";
+
+export interface UpstreamEndpoint {
+  port: number;
+  scheme: UpstreamScheme;
+}
+
+// A plain TCP connect: Antigravity serves its language server over TLS up to 2.39
+// and over plain HTTP from 2.40, and either way a listening socket means it is up.
+export async function defaultReadinessProbe(
   port: number,
   timeoutMs = 3000,
   intervalMs = 50,
@@ -28,10 +37,9 @@ export async function defaultTlsReadinessProbe(
   const startTime = Date.now();
   while (Date.now() - startTime < timeoutMs) {
     const isReady = await new Promise<boolean>((resolve) => {
-      const socket = tls.connect({
+      const socket = net.connect({
         host: "127.0.0.1",
         port,
-        rejectUnauthorized: false,
         timeout: 400,
       });
       const onConnect = () => {
@@ -46,7 +54,7 @@ export async function defaultTlsReadinessProbe(
         socket.removeAllListeners();
         socket.destroy();
       };
-      socket.once("secureConnect", onConnect);
+      socket.once("connect", onConnect);
       socket.once("error", onError);
       socket.once("timeout", onError);
     });
@@ -86,26 +94,38 @@ export function getDefaultLogPath(
   return path.join(os.homedir(), `.config/${appDirName}/logs/main.log`);
 }
 
-export function parsePortFromLog(content: string): number | null {
+/**
+ * Finds the language server Antigravity last announced in its main log. Up to 2.39 it
+ * announces https; 2.40+ announces plain http. "listening on" stays https-only because
+ * 2.37+ also logs its separate host bridge as "Host bridge server listening on http://".
+ */
+export function parseUpstreamFromLog(content: string): UpstreamEndpoint | null {
   const regex =
-    /(?:listening on https:\/\/127\.0\.0\.1:|Local:\s+https:\/\/127\.0\.0\.1:|Reloading all windows with URL:\s+https:\/\/127\.0\.0\.1:)(\d+)/gi;
+    /(?:listening on (https)|(?:Local:|Reloading all windows with URL:)\s+(https?)):\/\/127\.0\.0\.1:(\d+)/gi;
   const matches = Array.from(content.matchAll(regex));
   if (matches.length === 0) {
     return null;
   }
   const lastMatch = matches[matches.length - 1];
-  const port = parseInt(lastMatch[1], 10);
+  const port = parseInt(lastMatch[3], 10);
   if (isNaN(port) || port <= 0 || port > 65535) {
     return null;
   }
-  return port;
+  const scheme = (lastMatch[1] ?? lastMatch[2]).toLowerCase() as UpstreamScheme;
+  return { port, scheme };
 }
+
+export function parsePortFromLog(content: string): number | null {
+  return parseUpstreamFromLog(content)?.port ?? null;
+}
+
 
 export class PortDiscoveryService extends EventEmitter {
   public static readonly STALE_PORT_MIN_QUIET_MS = 5000;
   public static readonly STALE_PORT_TTL_MS = 15000;
 
   private currentPort: number | null = null;
+  private currentScheme: UpstreamScheme = "https";
   private stalePort: number | null = null;
   private restarting = false;
   private restartingStartedAt: number | undefined;
@@ -138,7 +158,7 @@ export class PortDiscoveryService extends EventEmitter {
     } else if (process.env.NODE_ENV === "test" || process.env.VITEST) {
       this.readinessProbe = async () => true;
     } else {
-      this.readinessProbe = defaultTlsReadinessProbe;
+      this.readinessProbe = defaultReadinessProbe;
     }
     if (options?.initialPort !== undefined) {
       this.currentPort = options.initialPort;
@@ -147,6 +167,11 @@ export class PortDiscoveryService extends EventEmitter {
 
   public getPort(): number | null {
     return this.currentPort;
+  }
+
+  /** The scheme the discovered port speaks; build upstream URLs from it, never assume TLS. */
+  public getScheme(): UpstreamScheme {
+    return this.currentScheme;
   }
 
   public getStalePort(): number | null {
@@ -261,8 +286,9 @@ export class PortDiscoveryService extends EventEmitter {
         content = await fs.promises.readFile(this.logPath, "utf-8");
       }
 
-      const discoveredPort = parsePortFromLog(content);
-      if (discoveredPort !== null) {
+      const discovered = parseUpstreamFromLog(content);
+      const discoveredPort = discovered?.port ?? null;
+      if (discovered !== null && discoveredPort !== null) {
         if (
           this.restarting &&
           this.stalePort !== null &&
@@ -329,12 +355,13 @@ export class PortDiscoveryService extends EventEmitter {
             }
           }
 
-          // 3. Old process exit confirmed and quiet window elapsed: verify active TLS probe on fresh re-bind
+          // 3. Old process exit confirmed and quiet window elapsed: verify the fresh re-bind answers
           const isAlive = await this.readinessProbe(discoveredPort);
           if (isAlive) {
             this.stalePort = null;
             this.restarting = false;
             this.restartingStartedAt = undefined;
+            this.currentScheme = discovered.scheme;
             this.handlePortFound(discoveredPort);
             return this.currentPort;
           }
@@ -368,6 +395,7 @@ export class PortDiscoveryService extends EventEmitter {
           return null;
         }
 
+        this.currentScheme = discovered.scheme;
         this.handlePortFound(discoveredPort);
       }
       return this.currentPort;

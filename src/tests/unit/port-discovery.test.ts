@@ -2,12 +2,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import tls from "node:tls";
+import net from "node:net";
 import {
   PortDiscoveryService,
   parsePortFromLog,
+  parseUpstreamFromLog,
   getDefaultLogPath,
-  defaultTlsReadinessProbe,
+  defaultReadinessProbe,
 } from "@/modules/relay/port-discovery";
 import { chatResumeEvents } from "@/modules/chat-resume/telemetry";
 
@@ -67,6 +68,29 @@ describe("PortDiscoveryService", () => {
       ].join("\n");
 
       expect(parsePortFromLog(log)).toBe(40003);
+    });
+
+    it("reads the plain-http language server Antigravity 2.40+ announces", () => {
+      const log = [
+        "[2026-12-19 12:37:52.950] [info]  Host bridge server listening on http://127.0.0.1:53975",
+        "[2026-12-19 12:37:54.101] [info]  [Auto-Restart] Port changed! Reloading all windows with URL: http://127.0.0.1:53976/",
+        "[2026-12-19 12:37:54.101] [info]    Local:       http://127.0.0.1:53976/",
+      ].join("\n");
+      expect(parseUpstreamFromLog(log)).toEqual({ port: 53976, scheme: "http" });
+    });
+
+    it("keeps reading TLS from the https lines older Antigravity logs", () => {
+      expect(
+        parseUpstreamFromLog(
+          "[2026-12-02 16:18:37.180] [info]    Local:       https://127.0.0.1:53675/",
+        ),
+      ).toEqual({ port: 53675, scheme: "https" });
+    });
+
+    it("never takes the host bridge port for the language server", () => {
+      expect(
+        parsePortFromLog("Host bridge server listening on http://127.0.0.1:53975"),
+      ).toBeNull();
     });
 
     it("should return null for logs without matching address", () => {
@@ -135,6 +159,24 @@ describe("PortDiscoveryService", () => {
       expect(service.getPort()).toBe(51234);
       expect(service.isDiscovered()).toBe(true);
       expect(discoveredEventPort).toBe(51234);
+      expect(service.getScheme()).toBe("https");
+    });
+
+    it("reports plain http for an Antigravity 2.40+ language server", async () => {
+      fs.writeFileSync(
+        testLogPath,
+        "[info]    Local:       http://127.0.0.1:53976/\n",
+        "utf-8",
+      );
+
+      service = new PortDiscoveryService({
+        logPath: testLogPath,
+        pollIntervalMs: 100,
+      });
+      await service.start();
+
+      expect(service.getPort()).toBe(53976);
+      expect(service.getScheme()).toBe("http");
     });
 
     it("should discover port when log file is created after service startup", async () => {
@@ -660,23 +702,23 @@ describe("PortDiscoveryService", () => {
     });
   });
 
-  describe("defaultTlsReadinessProbe", () => {
+  describe("defaultReadinessProbe", () => {
     it("returns false when port is unreachable or connection fails", async () => {
-      const ready = await defaultTlsReadinessProbe(65431, 80, 20);
+      const ready = await defaultReadinessProbe(65431, 80, 20);
       expect(ready).toBe(false);
     });
 
-    it("returns true when tls socket connects successfully", async () => {
+    it("returns true when the socket connects", async () => {
       const { EventEmitter } = await import("node:events");
       const mockSocket = new EventEmitter() as any;
       mockSocket.destroy = vi.fn();
       mockSocket.removeAllListeners = vi.fn();
       const connectSpy = vi
-        .spyOn(tls, "connect")
+        .spyOn(net, "connect")
         .mockReturnValueOnce(mockSocket);
 
-      const probePromise = defaultTlsReadinessProbe(54321, 500, 20);
-      mockSocket.emit("secureConnect");
+      const probePromise = defaultReadinessProbe(54321, 500, 20);
+      mockSocket.emit("connect");
 
       const ready = await probePromise;
       expect(ready).toBe(true);
@@ -684,17 +726,17 @@ describe("PortDiscoveryService", () => {
       connectSpy.mockRestore();
     });
 
-    it("retries and returns false when tls socket emits error or timeout", async () => {
+    it("retries and returns false when the socket emits error or timeout", async () => {
       const { EventEmitter } = await import("node:events");
-      const connectSpy = vi.spyOn(tls, "connect").mockImplementation(() => {
+      const connectSpy = vi.spyOn(net, "connect").mockImplementation(() => {
         const s = new EventEmitter() as any;
         s.destroy = vi.fn();
         s.removeAllListeners = vi.fn();
-        setTimeout(() => s.emit("error", new Error("TLS fail")), 5);
+        setTimeout(() => s.emit("error", new Error("connect fail")), 5);
         return s;
       });
 
-      const ready = await defaultTlsReadinessProbe(54321, 60, 20);
+      const ready = await defaultReadinessProbe(54321, 60, 20);
       expect(ready).toBe(false);
       connectSpy.mockRestore();
     });

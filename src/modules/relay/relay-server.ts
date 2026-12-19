@@ -1857,6 +1857,10 @@ export class RelayServer {
     }
   }
 
+  private upstreamOrigin(port: number): string {
+    return `${this.portDiscovery.getScheme()}://127.0.0.1:${port}`;
+  }
+
   public getActiveCsrfToken(): string | null {
     return this.activeCsrfToken;
   }
@@ -1898,7 +1902,7 @@ export class RelayServer {
     probePromise = (async () => {
       try {
         try {
-          const upstreamUrl = `https://127.0.0.1:${port}/`;
+          const upstreamUrl = `${this.upstreamOrigin(port)}/`;
           const res = await undiciRequest(upstreamUrl, {
             method: "GET",
             headers: {
@@ -2791,7 +2795,7 @@ export class RelayServer {
           }
         }
 
-        const upstreamUrl = `https://127.0.0.1:${port}${request.url}`;
+        const upstreamUrl = `${this.upstreamOrigin(port)}${request.url}`;
 
         const upstreamHeaders: Record<string, string> = {};
         for (const [key, value] of Object.entries(request.headers)) {
@@ -3568,10 +3572,11 @@ export class RelayServer {
         : value;
     }
     forwardHeaders["host"] = `127.0.0.1:${upstreamPort}`;
-    // Antigravity 2.37 refuses WebSocket upgrades from any origin but its own (HTTP 403).
-    forwardHeaders["origin"] = `https://127.0.0.1:${upstreamPort}`;
+    // Antigravity 2.37+ refuses WebSocket upgrades from any origin but its own (HTTP 403).
+    const upstreamOrigin = this.upstreamOrigin(upstreamPort);
+    forwardHeaders["origin"] = upstreamOrigin;
 
-    const upstreamUrl = `wss://127.0.0.1:${upstreamPort}${req.url || "/connect-websocket"}`;
+    const upstreamUrl = `${upstreamOrigin.replace(/^http/, "ws")}${req.url || "/connect-websocket"}`;
     const upstreamWs = new WebSocket(upstreamUrl, {
       headers: forwardHeaders,
       rejectUnauthorized: false,

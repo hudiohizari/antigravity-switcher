@@ -443,6 +443,10 @@ export class ChatResumeDispatcher {
     }
   }
 
+  private upstreamOrigin(port: number): string {
+    return `${this.portDiscovery?.getScheme() ?? "https"}://127.0.0.1:${port}`;
+  }
+
   public async extractCsrfToken(
     port: number,
     signal?: AbortSignal,
@@ -514,9 +518,10 @@ export class ChatResumeDispatcher {
       if (csrfToken) {
         // Step 2: Probe /GetAuthStatus with CSRF token
         try {
+          const origin = this.upstreamOrigin(port);
           const authEndpoints = [
-            `https://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetAuthStatus`,
-            `https://127.0.0.1:${port}/GetAuthStatus`,
+            `${origin}/exa.language_server_pb.LanguageServerService/GetAuthStatus`,
+            `${origin}/GetAuthStatus`,
           ];
 
           for (const endpoint of authEndpoints) {
@@ -614,9 +619,10 @@ export class ChatResumeDispatcher {
     this.inFlightDispatches.add(resumptionId);
 
     try {
+      const origin = this.upstreamOrigin(port);
       const endpoints = [
-        `https://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage`,
-        `https://127.0.0.1:${port}/SendUserCascadeMessage`,
+        `${origin}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage`,
+        `${origin}/SendUserCascadeMessage`,
       ];
 
       const promptText = snapshot.isInterrupted
