@@ -208,6 +208,8 @@ describe("Chat Auto-Backup and Restore Core Engine", () => {
       fs.writeFileSync(trajPath, "mock trajectory binary data");
       const annPath = path.join(fakeAnnotationsDir, `${cid}.pbtxt`);
       fs.writeFileSync(annPath, "mock annotations pbtxt");
+      fs.mkdirSync(path.join(tempBaseDir, "chapter_titles"), { recursive: true });
+      fs.writeFileSync(path.join(tempBaseDir, "chapter_titles", `${cid}.pb`), "chapters");
 
       const snapshot = await createPreSwitchBackup("app", cid);
       expect(snapshot).not.toBeNull();
@@ -222,6 +224,7 @@ describe("Chat Auto-Backup and Restore Core Engine", () => {
       expect(fs.existsSync(path.join(targetBackupsDir, "conversation_summaries.db"))).toBe(true);
       expect(fs.existsSync(path.join(targetBackupsDir, "conversations", `${cid}.db`))).toBe(true);
       expect(fs.existsSync(path.join(targetBackupsDir, "annotations", `${cid}.pbtxt`))).toBe(true);
+      expect(fs.existsSync(path.join(targetBackupsDir, "chapter_titles", `${cid}.pb`))).toBe(true);
     });
 
     it("falls back to most recently updated chat if activeCid not explicitly passed", async () => {

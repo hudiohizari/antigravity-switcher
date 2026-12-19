@@ -102,10 +102,12 @@ export function cleanInvalidChats(
       const deleteStmt = db.prepare(
         "DELETE FROM conversation_summaries WHERE conversation_id = ?",
       );
+      const deleteIndexRows = prepareChatIndexDelete(db);
 
       const deleteTransaction = db.transaction((ids: string[]) => {
         for (const id of ids) {
           deleteStmt.run(id);
+          deleteIndexRows(id);
         }
       });
 
@@ -128,6 +130,26 @@ export function cleanInvalidChats(
   }
 
   return result;
+}
+
+// Antigravity 2.42 also lists chats in a search index and maps subagents to their
+// parents; its own delete clears both, so a pruned chat must not linger in search.
+const CHAT_INDEX_TABLES = ["conversation_parents", "conversations_fts"] as const;
+
+function prepareChatIndexDelete(db: Database.Database): (id: string) => void {
+  const statements = CHAT_INDEX_TABLES.flatMap((table) => {
+    try {
+      return [db.prepare(`DELETE FROM ${table} WHERE conversation_id = ?`)];
+    } catch {
+      // Older Antigravity has no such table (or this SQLite lacks FTS5).
+      return [];
+    }
+  });
+  return (id) => {
+    for (const statement of statements) {
+      statement.run(id);
+    }
+  };
 }
 
 function invalidateProtobufMirrors(summariesDbPath: string): void {
@@ -222,8 +244,10 @@ export function cleanSingleInvalidChat(
     const deleteStmt = db.prepare(
       "DELETE FROM conversation_summaries WHERE conversation_id = ?",
     );
+    const deleteIndexRows = prepareChatIndexDelete(db);
 
     const deleteTransaction = db.transaction((id: string) => {
+      deleteIndexRows(id);
       return deleteStmt.run(id);
     });
 
@@ -354,10 +378,12 @@ export function cleanBatchInvalidChats(
       const deleteStmt = db.prepare(
         "DELETE FROM conversation_summaries WHERE conversation_id = ?",
       );
+      const deleteIndexRows = prepareChatIndexDelete(db);
 
       const deleteTransaction = db.transaction((ids: string[]) => {
         let count = 0;
         for (const id of ids) {
+          deleteIndexRows(id);
           const runResult = deleteStmt.run(id) as
             | Database.RunResult
             | { changes?: number }

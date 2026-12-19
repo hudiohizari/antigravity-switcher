@@ -590,6 +590,20 @@ describe("Conversation Cleaner Service", () => {
       expect(fs.existsSync(proto3)).toBe(false);
     });
 
+    it("also drops the pruned chat from Antigravity 2.42's search index and subagent map", () => {
+      fs.writeFileSync(summariesDbPath, "dummy sqlite header");
+      mockState.conversationSummaries = [{ conversation_id: "chat-broken" }];
+
+      cleanInvalidChats("app");
+
+      expect(mockState.executedQueries).toEqual(
+        expect.arrayContaining([
+          "DELETE FROM conversation_parents WHERE conversation_id = ?",
+          "DELETE FROM conversations_fts WHERE conversation_id = ?",
+        ]),
+      );
+    });
+
     it("captures transaction execution failures into result.errors without throwing", () => {
       fs.writeFileSync(summariesDbPath, "dummy sqlite header");
       mockState.conversationSummaries = [

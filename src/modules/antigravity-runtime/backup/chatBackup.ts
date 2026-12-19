@@ -142,6 +142,13 @@ function writeSnapshot(
       path.join(snapDir, "annotations"),
     );
   }
+  // Antigravity 2.42 keeps each chat's chapter headings beside its conversations.
+  if (activeCid && convDir) {
+    copyIfExists(
+      path.join(path.dirname(convDir), "chapter_titles", `${activeCid}.pb`),
+      path.join(snapDir, "chapter_titles"),
+    );
+  }
 
   const chats: SnapshotChatItem[] = [];
   try {

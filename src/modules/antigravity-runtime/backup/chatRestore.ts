@@ -101,6 +101,17 @@ async function restoreChats(
     }
   }
 
+  const snapChapters = path.join(snapDir, "chapter_titles");
+  if (fs.existsSync(snapChapters) && convDir) {
+    const chapterDir = path.join(path.dirname(convDir), "chapter_titles");
+    const chapterFiles = cid
+      ? [`${cid}.pb`]
+      : fs.readdirSync(snapChapters).filter((x) => x.endsWith(".pb"));
+    for (const f of chapterFiles) {
+      copyIfExists(path.join(snapChapters, f), chapterDir);
+    }
+  }
+
   const restoredIds: string[] = [];
   try {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
