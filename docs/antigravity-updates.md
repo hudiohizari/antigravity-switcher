@@ -126,6 +126,16 @@ Antigravity's `main.log`).
 
 ## agy CLI
 
+### 1.6.1 (2026-12-19)
+
+- The CLI gained the unified slot the app got in 2.40. It obeys the same
+  `~/.gemini/antigravity-unified-session` marker as the app, so an in-app sign-in in either
+  one pins both. Clearing the marker on a switch, as 0.6.4 does, covers the CLI too.
+- Without the marker it ignores both the unified keychain item and the new
+  `antigravity-oauth-token-unified` file.
+- Not tested: whether a CLI session still running on the pinned account writes the marker
+  back after a switch. A copied legacy token can't stand in for a real in-app sign-in.
+
 ### 1.5.17 (2026-11-25)
 
 - No unified slot or marker. It uses the shared `gemini/antigravity` credential, plus
