@@ -163,7 +163,7 @@ export class AutoSwitchService {
 
   /**
    * Sorts candidate accounts by how much quota they really have left:
-   * 1. bottleneck DESC (lowest of every group's 5h and weekly limits)
+   * 1. bottleneck DESC (lowest 5h or weekly limit that applies, see getAccountQuotaScore)
    * 2. average DESC
    * 3. priorityScore DESC (if configured)
    * 4. fallbackScore DESC
@@ -173,10 +173,11 @@ export class AutoSwitchService {
   static sortCandidates(
     candidates: CloudAccount[],
     config: Record<string, AutoSwitchModelConfig> = {},
+    activeModel?: string,
   ): CloudAccount[] {
     return [...candidates].sort((a, b) => {
-      const scoreA = this.calculateAccountScore(a, config);
-      const scoreB = this.calculateAccountScore(b, config);
+      const scoreA = this.calculateAccountScore(a, config, activeModel);
+      const scoreB = this.calculateAccountScore(b, config, activeModel);
 
       // 1. Primary: most quota left in the tightest group
       if (scoreA.bottleneck !== scoreB.bottleneck) {
@@ -215,26 +216,30 @@ export class AutoSwitchService {
   }
 
   /**
-   * How much quota an account really has left. Each quota group is worth the lower
-   * of its 5h and weekly limits: a fresh 5h window is useless once the week is used
-   * up, and the per-model percentages only mirror the 5h one. Accounts without a
-   * quota summary fall back to those percentages.
+   * How much quota an account really has left, for `activeModel` when it reports that
+   * model and otherwise across everything. A fresh 5h window is useless once the week
+   * is used up, and per-model percentages only mirror the 5h one, so every group's 5h
+   * and weekly limits count too. Image models have their own limit and do not.
    */
-  static getAccountQuotaScore(account: CloudAccount): {
-    bottleneck: number;
-    average: number;
-  } {
-    const groupPercentages = (account.quota?.quota_groups ?? [])
-      .filter((group) => group.buckets.length > 0)
-      .map((group) =>
-        Math.round(
-          Math.min(...group.buckets.map((b) => b.remaining_fraction)) * 100,
-        ),
-      );
-    const percentages =
-      groupPercentages.length > 0
-        ? groupPercentages
-        : Object.values(account.quota?.models ?? {}).map((m) => m.percentage);
+  static getAccountQuotaScore(
+    account: CloudAccount,
+    activeModel?: string,
+  ): { bottleneck: number; average: number } {
+    const modelQuota = activeModel
+      ? this.getModelQuota(account, activeModel)
+      : null;
+    if (modelQuota !== null) {
+      return { bottleneck: modelQuota, average: modelQuota };
+    }
+
+    const percentages = [
+      ...(account.quota?.quota_groups ?? []).flatMap((group) =>
+        group.buckets.map((bucket) => bucket.remaining_fraction * 100),
+      ),
+      ...Object.entries(account.quota?.models ?? {})
+        .filter(([modelId]) => !isImageModelId(modelId))
+        .map(([, model]) => model.percentage),
+    ].map(Math.round);
 
     if (percentages.length === 0) {
       return { bottleneck: 0, average: 0 };
@@ -299,7 +304,7 @@ export class AutoSwitchService {
       (preferredIds.has(acc.id) ? 0 : 2) + (this.isImageDepleted(acc) ? 1 : 0);
     // Array.prototype.sort is stable, so quota ranking holds within each tier.
     return (
-      this.sortCandidates(candidates, config).sort(
+      this.sortCandidates(candidates, config, activeModel).sort(
         (a, b) => tier(a) - tier(b),
       )[0] ?? null
     );
@@ -339,8 +344,9 @@ export class AutoSwitchService {
   private static calculateAccountScore(
     account: CloudAccount,
     config: Record<string, AutoSwitchModelConfig>,
+    activeModel?: string,
   ): AccountSelectionScore {
-    const quotaScore = this.getAccountQuotaScore(account);
+    const quotaScore = this.getAccountQuotaScore(account, activeModel);
 
     if (!account.quota?.models) {
       return {
@@ -719,7 +725,7 @@ export class AutoSwitchService {
         activeModel,
       );
       if (nextAccount) {
-        const quotaScore = this.getAccountQuotaScore(nextAccount);
+        const quotaScore = this.getAccountQuotaScore(nextAccount, activeModel);
         const quotaPct = Math.round(quotaScore.bottleneck);
         logger.info(
           `AutoSwitch: Switching to ${nextAccount.email} (quota left: ${quotaPct}%)...`,
@@ -859,21 +865,61 @@ export class AutoSwitchService {
     };
   }
 
-  static getAccountModelQuota(account: CloudAccount, modelId?: string): number {
-    if (!account.quota) return 0;
-    if (!modelId) {
-      return this.getAccountQuotaScore(account).bottleneck;
-    }
-    const targetGroup = resolveQuotaGroupId(modelId);
-    if (account.quota.models) {
-      const matches = Object.entries(account.quota.models).filter(
-        ([id]) => resolveQuotaGroupId(id) === targetGroup,
-      );
-      if (matches.length > 0) {
-        return Math.max(...matches.map(([, m]) => m.percentage));
+  /**
+   * Quota left for one model: its best variant, capped by the 5h and weekly limits of
+   * the group it draws from. Null when the account reports nothing for that model.
+   */
+  private static getModelQuota(
+    account: CloudAccount,
+    activeModel: string,
+  ): number | null {
+    const targetGroupId = resolveQuotaGroupId(activeModel);
+    const variants = Object.entries(account.quota?.models ?? {})
+      .filter(([modelId]) => resolveQuotaGroupId(modelId) === targetGroupId)
+      .map(([, model]) => model.percentage);
+    const limits = variants.length > 0 ? [Math.max(...variants)] : [];
+
+    for (const group of account.quota?.quota_groups ?? []) {
+      const groupText = [group.display_name, group.description]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+
+      const cleanGroupText = groupText.replace(/[-_]/g, " ");
+      const cleanTargetGroupId = targetGroupId.replace(/[-_]/g, " ");
+      const cleanActiveModel = activeModel
+        .toLowerCase()
+        .replace(/[-_]/g, " ");
+
+      const targetTokens = cleanTargetGroupId
+        .split(" ")
+        .filter((t) => t.length > 2);
+      const matchesTokens =
+        targetTokens.length > 0 &&
+        targetTokens.every((token) => cleanGroupText.includes(token));
+      const matchesGenericGeminiGroup =
+        targetGroupId.startsWith("gemini-") &&
+        cleanGroupText.includes("gemini models");
+
+      if (
+        groupText.includes(targetGroupId) ||
+        cleanGroupText.includes(cleanTargetGroupId) ||
+        groupText.includes(activeModel.toLowerCase()) ||
+        cleanGroupText.includes(cleanActiveModel) ||
+        matchesTokens ||
+        matchesGenericGeminiGroup
+      ) {
+        limits.push(
+          ...group.buckets.map((bucket) => bucket.remaining_fraction * 100),
+        );
       }
     }
-    return this.getAccountQuotaScore(account).bottleneck;
+    return limits.length > 0 ? Math.min(...limits) : null;
+  }
+
+  static getAccountModelQuota(account: CloudAccount, modelId?: string): number {
+    const modelQuota = modelId ? this.getModelQuota(account, modelId) : null;
+    return modelQuota ?? this.getAccountQuotaScore(account).bottleneck;
   }
 
   static isAccountDepleted(
@@ -885,72 +931,13 @@ export class AutoSwitchService {
 
     // When scoped to an active model, evaluate quota exclusively for that model's quota group
     if (activeModel) {
-      const targetGroupId = resolveQuotaGroupId(activeModel);
-      let activeQuotaPct = 100;
-      let matchedModel = false;
-
-      if (account.quota.models) {
-        const matchingModels = Object.entries(account.quota.models).filter(
-          ([modelId]) => resolveQuotaGroupId(modelId) === targetGroupId,
-        );
-
-        if (matchingModels.length > 0) {
-          matchedModel = true;
-          activeQuotaPct = Math.max(
-            ...matchingModels.map(([, m]) => m.percentage),
-          );
-        }
-      }
-
-      if (account.quota.quota_groups && account.quota.quota_groups.length > 0) {
-        for (const group of account.quota.quota_groups) {
-          const groupText = [group.display_name, group.description]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase();
-
-          const cleanGroupText = groupText.replace(/[-_]/g, " ");
-          const cleanTargetGroupId = targetGroupId.replace(/[-_]/g, " ");
-          const cleanActiveModel = activeModel
-            .toLowerCase()
-            .replace(/[-_]/g, " ");
-
-          const targetTokens = cleanTargetGroupId
-            .split(" ")
-            .filter((t) => t.length > 2);
-          const matchesTokens =
-            targetTokens.length > 0 &&
-            targetTokens.every((token) => cleanGroupText.includes(token));
-          const matchesGenericGeminiGroup =
-            targetGroupId.startsWith("gemini-") &&
-            cleanGroupText.includes("gemini models");
-
-          if (
-            groupText.includes(targetGroupId) ||
-            cleanGroupText.includes(cleanTargetGroupId) ||
-            groupText.includes(activeModel.toLowerCase()) ||
-            cleanGroupText.includes(cleanActiveModel) ||
-            matchesTokens ||
-            matchesGenericGeminiGroup
-          ) {
-            const lowestBucket = group.buckets.reduce(
-              (min, b) => Math.min(min, b.remaining_fraction * 100),
-              100,
-            );
-            activeQuotaPct = matchedModel
-              ? Math.min(activeQuotaPct, lowestBucket)
-              : lowestBucket;
-            matchedModel = true;
-          }
-        }
-      }
-
-      if (matchedModel) {
-        const isDepleted = activeQuotaPct < THRESHOLD;
+      const modelQuota = this.getModelQuota(account, activeModel);
+      if (modelQuota !== null) {
+        const isDepleted = modelQuota < THRESHOLD;
         chatResumeEvents.recordAccountDepletedModelScoped({
           accountId: account.id,
           activeModel,
-          quotaPercentage: activeQuotaPct,
+          quotaPercentage: modelQuota,
           isDepleted,
         });
 

@@ -432,6 +432,49 @@ describe("AutoSwitchService", () => {
       ).toBe("trial-65pct");
     }
 
+    // Also when only the last known weekly limit survives a failed summary.
+    const weeklyOnly = createAccount("paid-week-6pct", {
+      models: { "gemini-helium-high": { percentage: 100, resetTime: "" } },
+      quota_groups: [
+        { display_name: "Gemini Models", buckets: [bucket("weekly", 0.06)] },
+      ],
+    });
+    vi.mocked(CloudAccountRepo.getAccounts).mockResolvedValue([
+      current,
+      weeklyOnly,
+      trial,
+    ]);
+    expect((await AutoSwitchService.findBestAccount("current"))?.id).toBe(
+      "trial-65pct",
+    );
+
+    // A drained Claude pool does not hold back a Gemini chat.
+    const geminiFresh = createAccount("paid-gemini-90pct", {
+      models: {
+        "gemini-helium-high": { percentage: 90, resetTime: "" },
+        "claude-opus-5-5-high": { percentage: 10, resetTime: "" },
+      },
+      quota_groups: [
+        {
+          display_name: "Gemini Models",
+          buckets: [bucket("weekly", 0.9), bucket("5h", 0.9)],
+        },
+        {
+          display_name: "Claude and GPT models",
+          buckets: [bucket("weekly", 0.1), bucket("5h", 0.1)],
+        },
+      ],
+    });
+    vi.mocked(CloudAccountRepo.getAccounts).mockResolvedValue([
+      current,
+      geminiFresh,
+      trial,
+    ]);
+    expect(
+      (await AutoSwitchService.findBestAccount("current", "gemini-4-helium"))
+        ?.id,
+    ).toBe("paid-gemini-90pct");
+
     // Still used when nothing better is left.
     vi.mocked(CloudAccountRepo.getAccounts).mockResolvedValue([
       current,
