@@ -12,7 +12,6 @@ import { runWithSwitchGuard } from "@/modules/antigravity-runtime/switch/switchG
 import { cloudAccountEvents } from "./cloud-account-events";
 import { logger } from "@/shared/logging/logger";
 import type { AntigravityAppTarget } from "@/shared/platform/antigravityAppTarget";
-import { isWeeklyQuotaBucket } from "@/modules/cloud-account/utils/quota-groups";
 import { isImageModelId } from "@/modules/cloud-account/utils/image-quota-exhaustion";
 import {
   isRateLimitError,
@@ -77,8 +76,8 @@ export function resolveQuotaGroupId(modelId: string): string {
 
 interface AccountSelectionScore {
   priorityScore: number | null;
-  bottleneck5h: number;
-  average5h: number;
+  bottleneck: number;
+  average: number;
   fallbackScore: number;
 }
 
@@ -163,9 +162,9 @@ export class AutoSwitchService {
   }
 
   /**
-   * Sorts candidate accounts prioritizing 5h rolling window quota:
-   * 1. bottleneck5h DESC
-   * 2. average5h DESC
+   * Sorts candidate accounts by how much quota they really have left:
+   * 1. bottleneck DESC (lowest of every group's 5h and weekly limits)
+   * 2. average DESC
    * 3. priorityScore DESC (if configured)
    * 4. fallbackScore DESC
    * 5. last_used ASC (least recently used first)
@@ -179,14 +178,14 @@ export class AutoSwitchService {
       const scoreA = this.calculateAccountScore(a, config);
       const scoreB = this.calculateAccountScore(b, config);
 
-      // 1. Primary: highest remaining 5h limit (bottleneck)
-      if (scoreA.bottleneck5h !== scoreB.bottleneck5h) {
-        return scoreB.bottleneck5h - scoreA.bottleneck5h;
+      // 1. Primary: most quota left in the tightest group
+      if (scoreA.bottleneck !== scoreB.bottleneck) {
+        return scoreB.bottleneck - scoreA.bottleneck;
       }
 
-      // 2. Secondary: highest 5h average
-      if (scoreA.average5h !== scoreB.average5h) {
-        return scoreB.average5h - scoreA.average5h;
+      // 2. Secondary: highest average across groups
+      if (scoreA.average !== scoreB.average) {
+        return scoreB.average - scoreA.average;
       }
 
       // 3. Model priorityScore (if configured)
@@ -216,49 +215,34 @@ export class AutoSwitchService {
   }
 
   /**
-   * Calculates the 5-hour rolling window quota score for an account.
-   * Extracts non-weekly buckets from quota_groups, using the bottleneck minimum
-   * across groups as the primary score. Falls back to enabled models percentage.
+   * How much quota an account really has left. Each quota group is worth the lower
+   * of its 5h and weekly limits: a fresh 5h window is useless once the week is used
+   * up, and the per-model percentages only mirror the 5h one. Accounts without a
+   * quota summary fall back to those percentages.
    */
-  static getAccount5hQuotaScore(account: CloudAccount): {
-    bottleneck5h: number;
-    average5h: number;
-    has5hBuckets: boolean;
+  static getAccountQuotaScore(account: CloudAccount): {
+    bottleneck: number;
+    average: number;
   } {
-    if (!account.quota) {
-      return { bottleneck5h: 0, average5h: 0, has5hBuckets: false };
-    }
-
-    const groups = account.quota.quota_groups || [];
-    const fiveHourBuckets: number[] = [];
-
-    for (const group of groups) {
-      for (const bucket of group.buckets) {
-        if (!isWeeklyQuotaBucket(bucket)) {
-          fiveHourBuckets.push(Math.round(bucket.remaining_fraction * 100));
-        }
-      }
-    }
-
-    if (fiveHourBuckets.length > 0) {
-      const bottleneck5h = Math.min(...fiveHourBuckets);
-      const average5h =
-        fiveHourBuckets.reduce((sum, val) => sum + val, 0) /
-        fiveHourBuckets.length;
-      return { bottleneck5h, average5h, has5hBuckets: true };
-    }
-
-    if (account.quota.models && Object.keys(account.quota.models).length > 0) {
-      const percentages = Object.values(account.quota.models).map(
-        (m) => m.percentage,
+    const groupPercentages = (account.quota?.quota_groups ?? [])
+      .filter((group) => group.buckets.length > 0)
+      .map((group) =>
+        Math.round(
+          Math.min(...group.buckets.map((b) => b.remaining_fraction)) * 100,
+        ),
       );
-      const bottleneck5h = Math.min(...percentages);
-      const average5h =
-        percentages.reduce((sum, val) => sum + val, 0) / percentages.length;
-      return { bottleneck5h, average5h, has5hBuckets: false };
-    }
+    const percentages =
+      groupPercentages.length > 0
+        ? groupPercentages
+        : Object.values(account.quota?.models ?? {}).map((m) => m.percentage);
 
-    return { bottleneck5h: 0, average5h: 0, has5hBuckets: false };
+    if (percentages.length === 0) {
+      return { bottleneck: 0, average: 0 };
+    }
+    return {
+      bottleneck: Math.min(...percentages),
+      average: percentages.reduce((sum, val) => sum + val, 0) / percentages.length,
+    };
   }
 
   /**
@@ -267,8 +251,8 @@ export class AutoSwitchService {
    * 1. Not the current account.
    * 2. Status is 'active' (not rate_limited or expired).
    * 3. Has quota >= 5% in the best available model of every enabled quota group.
-   * 4. Preferred accounts first; within each group, ranked by highest remaining
-   *    5h limit (bottleneck), then average 5h, then fallback.
+   * 4. Preferred accounts first; within each group, ranked by most quota left
+   *    (5h or weekly, whichever is lower), then average, then fallback.
    * 5. Image-exhausted accounts: skipped when the switch is for images, otherwise
    *    still usable for chat but ranked last within their group.
    */
@@ -356,13 +340,13 @@ export class AutoSwitchService {
     account: CloudAccount,
     config: Record<string, AutoSwitchModelConfig>,
   ): AccountSelectionScore {
-    const quota5h = this.getAccount5hQuotaScore(account);
+    const quotaScore = this.getAccountQuotaScore(account);
 
     if (!account.quota?.models) {
       return {
         priorityScore: null,
-        bottleneck5h: quota5h.bottleneck5h,
-        average5h: quota5h.average5h,
+        bottleneck: quotaScore.bottleneck,
+        average: quotaScore.average,
         fallbackScore: 0,
       };
     }
@@ -395,8 +379,8 @@ export class AutoSwitchService {
 
     return {
       priorityScore,
-      bottleneck5h: quota5h.bottleneck5h,
-      average5h: quota5h.average5h,
+      bottleneck: quotaScore.bottleneck,
+      average: quotaScore.average,
       fallbackScore,
     };
   }
@@ -543,7 +527,7 @@ export class AutoSwitchService {
         };
       }
 
-      // Find candidate with highest 5h limit
+      // Find the candidate with the most quota left
       const nextAccount = await this.findBestAccount(currentAccount.id);
 
       if (!nextAccount) {
@@ -563,10 +547,10 @@ export class AutoSwitchService {
         };
       }
 
-      const quota5h = this.getAccount5hQuotaScore(nextAccount);
-      const quotaPct = Math.round(quota5h.bottleneck5h);
+      const quotaScore = this.getAccountQuotaScore(nextAccount);
+      const quotaPct = Math.round(quotaScore.bottleneck);
       logger.info(
-        `AutoSwitch (${source}): Switching to ${nextAccount.email} (Highest 5h Quota: ${quotaPct}%, target=${effectiveTarget})...`,
+        `AutoSwitch (${source}): Switching to ${nextAccount.email} (quota left: ${quotaPct}%, target=${effectiveTarget})...`,
       );
 
       try {
@@ -579,7 +563,7 @@ export class AutoSwitchService {
         try {
           new Notification({
             title: "Antigravity Switcher: Auto-Switch",
-            body: `Switched account to ${nextAccount.email} (5h Quota: ${quotaPct}%) due to rate limit.`,
+            body: `Switched account to ${nextAccount.email} (${quotaPct}% quota left) due to rate limit.`,
           }).show();
         } catch (err) {
           logger.error("Failed to show auto-switch desktop notification", err);
@@ -735,10 +719,10 @@ export class AutoSwitchService {
         activeModel,
       );
       if (nextAccount) {
-        const quota5h = this.getAccount5hQuotaScore(nextAccount);
-        const quotaPct = Math.round(quota5h.bottleneck5h);
+        const quotaScore = this.getAccountQuotaScore(nextAccount);
+        const quotaPct = Math.round(quotaScore.bottleneck);
         logger.info(
-          `AutoSwitch: Switching to ${nextAccount.email} (Highest 5h: ${quotaPct}%)...`,
+          `AutoSwitch: Switching to ${nextAccount.email} (quota left: ${quotaPct}%)...`,
         );
 
         await switchCloudAccount(nextAccount.id, effectiveTarget, {
@@ -750,7 +734,7 @@ export class AutoSwitchService {
         try {
           new Notification({
             title: "Antigravity Switcher: Auto-Switch",
-            body: `Switched account to ${nextAccount.email} (5h Quota: ${quotaPct}%) due to quota limit. Reopen IDE and type "continue" if needed!`,
+            body: `Switched account to ${nextAccount.email} (${quotaPct}% quota left) due to quota limit. Reopen IDE and type "continue" if needed!`,
           }).show();
         } catch (err) {
           logger.error("Failed to show auto-switch desktop notification", err);
@@ -878,7 +862,7 @@ export class AutoSwitchService {
   static getAccountModelQuota(account: CloudAccount, modelId?: string): number {
     if (!account.quota) return 0;
     if (!modelId) {
-      return this.getAccount5hQuotaScore(account).bottleneck5h;
+      return this.getAccountQuotaScore(account).bottleneck;
     }
     const targetGroup = resolveQuotaGroupId(modelId);
     if (account.quota.models) {
@@ -889,7 +873,7 @@ export class AutoSwitchService {
         return Math.max(...matches.map(([, m]) => m.percentage));
       }
     }
-    return this.getAccount5hQuotaScore(account).bottleneck5h;
+    return this.getAccountQuotaScore(account).bottleneck;
   }
 
   static isAccountDepleted(

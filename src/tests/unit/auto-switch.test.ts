@@ -385,6 +385,63 @@ describe("AutoSwitchService", () => {
     expect(best?.id).toBe("acc-85pct-5h");
   });
 
+  it("ranks an account by its weekly limit when that is lower than a fresh 5h window", async () => {
+    const { CloudAccountRepo } =
+      await import("@/modules/cloud-account/persistence/cloudHandler");
+    const { CloudAccountSettingsStore } =
+      await import("@/modules/cloud-account/persistence/cloud-account-settings-store");
+    const { AutoSwitchService } =
+      await import("@/modules/cloud-account/services/AutoSwitchService");
+    vi.mocked(CloudAccountSettingsStore.getSetting).mockReturnValue({});
+
+    const bucket = (window: string, remaining_fraction: number) => ({
+      bucket_id: window,
+      window,
+      remaining_fraction,
+      reset_time: "",
+    });
+    // Paid accounts report weekly limits; trial accounts only per-model 5h percentages.
+    const paidAlmostUsedUp = createAccount("paid-week-6pct", {
+      models: { "gemini-helium-high": { percentage: 100, resetTime: "" } },
+      quota_groups: [
+        {
+          display_name: "Gemini Models",
+          buckets: [bucket("weekly", 0.06), bucket("5h", 1)],
+        },
+        {
+          display_name: "Claude and GPT models",
+          buckets: [bucket("weekly", 1), bucket("5h", 1)],
+        },
+      ],
+    });
+    const trial = createAccount("trial-65pct", {
+      models: { "gemini-helium-high": { percentage: 65, resetTime: "" } },
+    });
+    const current = createAccount("current", {
+      models: { "gemini-helium-high": { percentage: 2, resetTime: "" } },
+    });
+
+    vi.mocked(CloudAccountRepo.getAccounts).mockResolvedValue([
+      current,
+      paidAlmostUsedUp,
+      trial,
+    ]);
+    for (const activeModel of [undefined, "gemini-4-helium"]) {
+      expect(
+        (await AutoSwitchService.findBestAccount("current", activeModel))?.id,
+      ).toBe("trial-65pct");
+    }
+
+    // Still used when nothing better is left.
+    vi.mocked(CloudAccountRepo.getAccounts).mockResolvedValue([
+      current,
+      paidAlmostUsedUp,
+    ]);
+    expect((await AutoSwitchService.findBestAccount("current"))?.id).toBe(
+      "paid-week-6pct",
+    );
+  });
+
   describe("preferred accounts", () => {
     async function setup(preferredIds: string[], accounts: CloudAccount[]) {
       const { CloudAccountRepo } =
