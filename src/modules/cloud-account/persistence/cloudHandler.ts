@@ -23,6 +23,7 @@ import { type DrizzleExecutor, getCloudDb } from "./cloud-account-db";
 import type { AntigravityAppTarget } from "@/shared/platform/antigravityAppTarget";
 import { CloudAccountSettingsStore } from "./cloud-account-settings-store";
 import { applyImageQuotaMarks } from "@/modules/cloud-account/utils/image-quota-exhaustion";
+import { keepKnownWeeklyLimits } from "@/modules/cloud-account/utils/quota-groups";
 import {
   parseDeviceHistoryColumn,
   parseDeviceProfileColumn,
@@ -694,11 +695,18 @@ export class CloudAccountRepo {
     await this.ensureInitialized();
     // Validate quota data before encryption
     CloudQuotaDataSchema.parse(quota);
+    const stored = quota.quota_groups
+      ? quota
+      : keepKnownWeeklyLimits(
+          quota,
+          (await this.getAccount(id))?.quota,
+          Date.now(),
+        );
 
     const { raw, orm } = getCloudDb();
 
     try {
-      const encrypted = await encrypt(JSON.stringify(quota));
+      const encrypted = await encrypt(JSON.stringify(stored));
       const result = orm
         .update(accounts)
         .set({ quotaJson: encrypted })

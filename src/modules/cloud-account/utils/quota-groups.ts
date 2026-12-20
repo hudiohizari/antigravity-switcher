@@ -1,4 +1,8 @@
-import type { CloudQuotaBucket, CloudQuotaGroup } from '@/modules/cloud-account/types';
+import type {
+  CloudQuotaBucket,
+  CloudQuotaData,
+  CloudQuotaGroup,
+} from '@/modules/cloud-account/types';
 
 export type QuotaWindow = '5h' | 'weekly';
 
@@ -14,6 +18,28 @@ export interface WeeklyQuotaItem {
 
 export function isWeeklyQuotaBucket(bucket: CloudQuotaBucket): boolean {
   return `${bucket.window} ${bucket.bucket_id}`.toLowerCase().includes('week');
+}
+
+/**
+ * Google's quota summary fails now and then, and an account that loses its weekly limit
+ * looks full. A weekly limit only goes down until it resets, so the last known one stays
+ * a safe upper bound. 5h buckets are not kept: the fresh model percentages replace them.
+ */
+export function keepKnownWeeklyLimits(
+  quota: CloudQuotaData,
+  previous: CloudQuotaData | undefined,
+  nowMs: number,
+): CloudQuotaData {
+  if (quota.quota_groups) return quota;
+  const groups = (previous?.quota_groups ?? [])
+    .map((group) => ({
+      ...group,
+      buckets: group.buckets.filter(
+        (bucket) => isWeeklyQuotaBucket(bucket) && Date.parse(bucket.reset_time) > nowMs,
+      ),
+    }))
+    .filter((group) => group.buckets.length > 0);
+  return groups.length > 0 ? { ...quota, quota_groups: groups } : quota;
 }
 
 export function selectWeeklyQuotaItems(groups: CloudQuotaGroup[] | undefined): WeeklyQuotaItem[] {

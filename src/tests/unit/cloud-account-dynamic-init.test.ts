@@ -227,12 +227,48 @@ describe("CloudAccountRepo Dynamic Master Key Initialization & Recovery", () => 
 
     // Test updateQuota
     CloudAccountRepo.resetInitializationForTesting();
-    await CloudAccountRepo.updateQuota("acc-1", validQuota);
+    await CloudAccountRepo.updateQuota("acc-1", {
+      ...validQuota,
+      quota_groups: [], // present, so the stored quota is not read back
+    });
     expect(security.initializeMasterKey).toHaveBeenCalledTimes(4);
 
     // Test updateHealth
     CloudAccountRepo.resetInitializationForTesting();
     await CloudAccountRepo.updateHealth("acc-1", validHealth);
     expect(security.initializeMasterKey).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps the stored weekly limit when a quota refresh comes back without one", async () => {
+    const weeklyGroup = {
+      display_name: "Gemini Models",
+      buckets: [
+        {
+          bucket_id: "gemini-weekly",
+          window: "weekly",
+          remaining_fraction: 0.06,
+          reset_time: new Date(Date.now() + 86_400_000).toISOString(),
+        },
+      ],
+    };
+    mockAccountRow.quotaJson = "encrypted_quota_1" as never;
+    vi.mocked(security.isMasterKeyInitialized).mockReturnValue(true);
+    vi.mocked(security.encrypt).mockResolvedValue("encrypted_mock_value");
+    vi.mocked(security.decryptWithMigration).mockImplementation(
+      async (val: string) => ({
+        value: JSON.stringify(
+          val === "encrypted_quota_1"
+            ? { models: {}, quota_groups: [weeklyGroup] }
+            : validToken,
+        ),
+      }),
+    );
+
+    const models = { "gemini-helium-high": { percentage: 100, resetTime: "" } };
+    await CloudAccountRepo.updateQuota("acc-1", { models });
+    mockAccountRow.quotaJson = null;
+
+    const saved = vi.mocked(security.encrypt).mock.calls.at(-1)?.[0] as string;
+    expect(JSON.parse(saved)).toEqual({ models, quota_groups: [weeklyGroup] });
   });
 });

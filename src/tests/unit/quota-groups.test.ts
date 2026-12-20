@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   isWeeklyQuotaBucket,
+  keepKnownWeeklyLimits,
   selectWeeklyQuotaItems,
 } from '@/modules/cloud-account/utils/quota-groups';
 import {
@@ -99,5 +100,36 @@ describe('quota-window preference', () => {
         '5h',
       ),
     ).not.toThrow();
+  });
+});
+
+describe('keepKnownWeeklyLimits', () => {
+  const now = Date.parse('2026-12-20T12:00:00Z');
+  const bucket = (window: string, reset_time: string) => ({
+    bucket_id: window,
+    window,
+    remaining_fraction: 0.06,
+    reset_time,
+  });
+  const weekly = bucket('weekly', '2026-12-22T00:00:00Z');
+  const previous = {
+    models: {},
+    quota_groups: [
+      { display_name: 'Gemini', buckets: [weekly, bucket('5h', '2026-12-20T14:00:00Z')] },
+      { display_name: 'Claude', buckets: [bucket('weekly', '2026-12-20T11:00:00Z')] },
+    ],
+  };
+
+  it('keeps only weekly limits that have not reset yet', () => {
+    expect(keepKnownWeeklyLimits({ models: {} }, previous, now).quota_groups).toEqual([
+      { display_name: 'Gemini', buckets: [weekly] },
+    ]);
+  });
+
+  it('never overrides a fresh summary and adds nothing when none is known', () => {
+    const fresh = { models: {}, quota_groups: [{ display_name: 'Gemini', buckets: [] }] };
+    expect(keepKnownWeeklyLimits(fresh, previous, now)).toBe(fresh);
+    const bare = { models: {} };
+    expect(keepKnownWeeklyLimits(bare, undefined, now)).toBe(bare);
   });
 });
